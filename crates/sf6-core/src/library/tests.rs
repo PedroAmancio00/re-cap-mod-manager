@@ -155,6 +155,27 @@ fn groups_sibling_folders_and_detects_addons() {
 }
 
 #[test]
+fn screenshot_names_ignore_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Faster Startup 1.3");
+    touch(
+        &src,
+        "modinfo.ini",
+        b"name=Faster Startup 1.3\nscreenshot=skip.jpg\n",
+    );
+    touch(&src, "Skip.jpg", b"jpg");
+    touch(&src, "natives/stm/product/gui/a.tex.1", b"a");
+
+    let library = ModLibrary::new(dir.path().join("library"));
+    let m = library.import(&src).unwrap().remove(0);
+    assert_eq!(m.screenshot.as_deref(), Some("screenshot.jpg"));
+    assert_eq!(
+        fs::read(library.root().join(&m.id.0).join("screenshot.jpg")).unwrap(),
+        b"jpg"
+    );
+}
+
+#[test]
 fn download_suffixes_are_removed_from_names() {
     assert_eq!(
         clean_download_name("Mai Outfit.3 Retouching-2715-1-3-1754655935"),
