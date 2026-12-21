@@ -7,6 +7,8 @@ mod worker;
 use eframe::egui;
 
 const APP_TITLE: &str = "RE:CAP Mod Manager";
+/// Matches the desktop file name so desktops pick the right icon.
+const APP_ID: &str = "io.github.pedroamancio00.ReCapModManager";
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -21,7 +23,7 @@ fn main() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_TITLE)
-            .with_app_id("sf6-mod-manager")
+            .with_app_id(APP_ID)
             // Fits the Steam Deck screen (1280x800) in Desktop Mode.
             .with_inner_size([1200.0, 740.0])
             .with_min_inner_size([900.0, 560.0]),

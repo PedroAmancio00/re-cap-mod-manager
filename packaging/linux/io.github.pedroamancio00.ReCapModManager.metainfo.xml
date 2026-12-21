@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.pedroamancio00.ReCapModManager</id>
+  <name>RE:CAP Mod Manager</name>
+  <summary>Manage Street Fighter 6 mods on Linux</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <description>
+    <p>
+      A native Linux mod manager for Street Fighter 6 running through Steam and Proton.
+      It imports mods from zip, 7z or folders, lets you enable them and set their load
+      order, and deploys them as a single patch PAK without touching the original game files.
+    </p>
+    <ul>
+      <li>Automatic game detection, including Flatpak Steam</li>
+      <li>Conflict report and drag-and-drop load order</li>
+      <li>Profiles and one-click restore to vanilla</li>
+      <li>REFramework and Proton launch option checks</li>
+    </ul>
+    <p>Using mods online may carry risk; prefer offline modes.</p>
+  </description>
+  <launchable type="desktop-id">io.github.pedroamancio00.ReCapModManager.desktop</launchable>
+  <url type="homepage">https://github.com/PedroAmancio00/re-cap-mod-manager</url>
+  <url type="bugtracker">https://github.com/PedroAmancio00/re-cap-mod-manager/issues</url>
+  <developer id="io.github.pedroamancio00">
+    <name>re-cap-mod-manager contributors</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-21"/>
+  </releases>
+</component>
