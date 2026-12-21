@@ -1,7 +1,7 @@
 //! Tests run against a tiny local HTTP server instead of GitHub.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Cursor, Write as _};
+use std::io::{BufRead, BufReader, Cursor};
 use std::net::TcpListener;
 use std::sync::Arc;
 
