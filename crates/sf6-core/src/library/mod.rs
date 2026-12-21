@@ -460,6 +460,34 @@ fn clean_download_name(stem: &str) -> String {
     }
 }
 
+/// Upload date (`YYYY-MM-DD`, UTC) from a Nexus Mods download name such as
+/// `Faster Startup 1.3-164-1-3-1687205254.zip`, whose last number is the
+/// upload time in Unix seconds.
+pub fn nexus_upload_date(file_name: &str) -> Option<String> {
+    // Only strip archive extensions: folder names may contain dots.
+    let lower = file_name.to_ascii_lowercase();
+    let stem = [".zip", ".7z", ".rar"]
+        .iter()
+        .find(|ext| lower.ends_with(*ext))
+        .map_or(file_name, |ext| &file_name[..file_name.len() - ext.len()]);
+    let last = stem.rsplit('-').next()?;
+    if stem == last || last.len() < 9 || !last.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let days = last.parse::<i64>().ok()? / 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
 /// Deepest directory containing every path in `dirs`.
 fn common_ancestor<'a>(mut dirs: impl Iterator<Item = &'a Path>) -> PathBuf {
     let mut common = dirs.next().map(Path::to_path_buf).unwrap_or_default();

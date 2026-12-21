@@ -176,6 +176,25 @@ fn screenshot_names_ignore_case() {
 }
 
 #[test]
+fn reads_nexus_upload_dates() {
+    assert_eq!(
+        nexus_upload_date("Faster Startup 1.3-164-1-3-1687205254.zip").as_deref(),
+        Some("2023-06-19")
+    );
+    assert_eq!(
+        nexus_upload_date("Mai Outfit.3 Retouching-2715-1-3-1754655935.7z").as_deref(),
+        Some("2025-08-08")
+    );
+    assert_eq!(
+        nexus_upload_date("Faster Startup 1.3-164-1-3-1687205254").as_deref(),
+        Some("2023-06-19"),
+        "folder names keep their dots"
+    );
+    assert_eq!(nexus_upload_date("ryu_gi_pack.zip"), None);
+    assert_eq!(nexus_upload_date("Mod-2.zip"), None);
+}
+
+#[test]
 fn download_suffixes_are_removed_from_names() {
     assert_eq!(
         clean_download_name("Mai Outfit.3 Retouching-2715-1-3-1754655935"),
