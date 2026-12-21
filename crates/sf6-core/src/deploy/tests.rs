@@ -290,3 +290,46 @@ fn listing(root: &Path) -> Vec<PathBuf> {
     out.sort();
     out
 }
+
+#[test]
+fn addon_options_override_their_base_without_a_conflict() {
+    let fx = fixture();
+    let src = fx._dir.path().join("src/Outfit");
+    touch(&src.join("Outfit/modinfo.ini"), b"name=Outfit\n");
+    touch(&src.join("Outfit/natives/stm/body.mesh.1"), b"coat");
+    touch(&src.join("Outfit/natives/stm/hat.mesh.1"), b"hat");
+    touch(
+        &src.join("Addon - no coat/modinfo.ini"),
+        b"name=Addon - no coat\n",
+    );
+    touch(
+        &src.join("Addon - no coat/natives/stm/body.mesh.1"),
+        b"no coat",
+    );
+    let outfit = fx.library.import(&src).unwrap().remove(0);
+    let ids: Vec<String> = outfit.options.iter().map(|o| o.id.clone()).collect();
+
+    // Base only: the coat stays.
+    let report = fx
+        .deployer()
+        .deploy(&[outfit.with_options(&ids[..1])])
+        .unwrap();
+    assert_eq!(report.pak_entries, 2);
+    assert_eq!(
+        read_patch(fx.root(), PATCH_3, "natives/stm/body.mesh.1").unwrap(),
+        b"coat"
+    );
+
+    // Base and addon: the addon wins, and that is not a conflict.
+    let report = fx.deployer().deploy(&[outfit.with_options(&ids)]).unwrap();
+    assert_eq!(report.pak_entries, 2);
+    assert!(report.conflicts.is_empty());
+    assert_eq!(
+        read_patch(fx.root(), PATCH_3, "natives/stm/body.mesh.1").unwrap(),
+        b"no coat"
+    );
+    assert_eq!(
+        read_patch(fx.root(), PATCH_3, "natives/stm/hat.mesh.1").unwrap(),
+        b"hat"
+    );
+}

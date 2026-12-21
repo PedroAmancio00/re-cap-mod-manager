@@ -19,6 +19,7 @@ tempfile = "3"
 thiserror.workspace = true
 toml = "1"
 tracing.workspace = true
+ureq = { version = "3", features = ["platform-verifier"] }
 zip = "9"
 
 [lints]

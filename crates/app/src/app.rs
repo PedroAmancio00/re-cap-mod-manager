@@ -5,8 +5,11 @@ use std::path::PathBuf;
 
 use anyhow::Context as _;
 use eframe::egui;
-use sf6_core::deploy::{default_manifest_path, plan_deploy, ConflictTarget, Deployer, GameUpdate};
+use sf6_core::deploy::{
+    default_manifest_path, plan_deploy, ConflictTarget, Deployer, GameUpdate, VanillaReport,
+};
 use sf6_core::profile::{default_profiles_dir, DEFAULT_PROFILE};
+use sf6_core::reframework::install::{self as ref_install, Channel, InstallRecord, Installer};
 use sf6_core::reframework::{reframework_status, steam_roots_for, ReframeworkStatus};
 use sf6_core::{
     Category, Config, GameInstall, Mod, ModId, ModLibrary, Profile, ProfileStore, Theme,
@@ -89,6 +92,9 @@ pub struct ModManagerApp {
     pub game_update: Option<GameUpdate>,
     pub deployed: bool,
     pub reframework: Option<ReframeworkStatus>,
+    /// REFramework as installed by this tool, if it was.
+    pub reframework_record: Option<InstallRecord>,
+    pub reframework_channel: Channel,
     pub show_settings: bool,
     pub show_reframework: bool,
     pub settings: SettingsDraft,
@@ -128,6 +134,8 @@ impl ModManagerApp {
             game_update: None,
             deployed: false,
             reframework: None,
+            reframework_record: None,
+            reframework_channel: Channel::default(),
             show_settings: false,
             show_reframework: false,
             confirm_remove: None,
@@ -215,6 +223,109 @@ impl ModManagerApp {
             }
             _ => None,
         };
+        self.reframework_record = match self.reframework_installer() {
+            Some(installer) => match installer.record() {
+                Ok(record) => record,
+                Err(err) => {
+                    self.warn(format!(
+                        "Could not read the REFramework install record: {err}"
+                    ));
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(record) = &self.reframework_record {
+            self.reframework_channel = record.channel;
+        }
+    }
+
+    fn reframework_installer(&self) -> Option<Installer> {
+        let game = self.game.as_ref().ok()?;
+        let state_dir = Installer::default_state_dir().ok()?;
+        Some(Installer::new(game, state_dir))
+    }
+
+    /// Downloads the latest REFramework of the chosen channel from GitHub and
+    /// installs it. This is the only place the app uses the network.
+    pub fn start_reframework_install(&mut self, ctx: &egui::Context) {
+        let Some(installer) = self.reframework_installer() else {
+            return;
+        };
+        let channel = self.reframework_channel;
+        self.info(format!(
+            "Downloading the latest {} REFramework from github.com/{}...",
+            channel.label().to_lowercase(),
+            channel.repository()
+        ));
+        self.task = Some(Task::spawn_with_progress(
+            ctx,
+            "Downloading REFramework",
+            move |progress| {
+                let result = (|| {
+                    let agent = ref_install::http_agent();
+                    let release =
+                        ref_install::fetch_latest(&agent, ref_install::GITHUB_API, channel)?;
+                    let archive = ref_install::download(&agent, &release, &mut |done, total| {
+                        progress.set(done, total)
+                    })?;
+                    let dll = ref_install::extract_dll(&archive)?;
+                    installer.install(&release, &dll)
+                })();
+                Outcome::ReframeworkInstalled(result.map_err(|e| e.to_string()))
+            },
+        ));
+    }
+
+    pub fn start_reframework_uninstall(&mut self, ctx: &egui::Context) {
+        let Some(installer) = self.reframework_installer() else {
+            return;
+        };
+        self.task = Some(Task::spawn(ctx, "Removing REFramework", move || {
+            Outcome::ReframeworkRemoved(installer.uninstall().map_err(|e| e.to_string()))
+        }));
+    }
+
+    fn log_restore(&mut self, restored: Result<VanillaReport, String>) {
+        let report = match restored {
+            Ok(report) => report,
+            Err(err) => return self.error(format!("Restore failed: {err}")),
+        };
+        self.info(format!(
+            "Removed {} file(s) created by this tool",
+            report.undeploy.removed.len()
+        ));
+        for path in &report.undeploy.modified {
+            self.warn(format!(
+                "Kept {} because it changed since deploy (a game update may have replaced it)",
+                path.display()
+            ));
+        }
+        if report.suggest_verify {
+            self.warn(
+                "Something looks off. Run Steam's \"Verify integrity of game files\" to be sure the game is vanilla.",
+            );
+        } else {
+            self.info("The game is back to vanilla");
+        }
+    }
+
+    fn log_reframework_removal(&mut self, report: &ref_install::UninstallReport) {
+        if report.removed {
+            self.info("Removed REFramework (dinput8.dll)");
+        }
+        if report.kept_modified {
+            self.warn("Kept dinput8.dll because it changed after this tool installed it");
+        }
+        if report.restored_backup {
+            self.info("Put back the dinput8.dll that was there before");
+        }
+        if let Some(path) = &report.backup_left {
+            self.warn(format!(
+                "The dinput8.dll that was there before is saved at {}",
+                path.display()
+            ));
+        }
     }
 
     pub fn reload_mods(&mut self) {
@@ -403,6 +514,17 @@ impl ModManagerApp {
         self.refresh_conflicts();
     }
 
+    /// Turns one option of a mod on or off. Turning a variant on turns off
+    /// the variants it replaces.
+    pub fn set_option(&mut self, id: &ModId, option: &str, on: bool) {
+        let Some(m) = self.mods.iter().find(|m| &m.id == id).cloned() else {
+            return;
+        };
+        self.profile.set_option(&m, option, on);
+        self.save_profile();
+        self.refresh_conflicts();
+    }
+
     /// Applies a new load order given as mod ids.
     pub fn reorder(&mut self, order: &[ModId]) {
         let mut entries = Vec::with_capacity(self.profile.entries.len());
@@ -451,12 +573,17 @@ impl ModManagerApp {
         let library = self.library.clone();
         let manifest = self.manifest_path.clone();
         self.info("Restoring vanilla...");
+        let installer = self.reframework_installer();
         self.task = Some(Task::spawn(ctx, "Restoring vanilla", move || {
-            Outcome::Restored(
-                Deployer::new(&game, &library, manifest)
-                    .restore_vanilla()
-                    .map_err(|e| e.to_string()),
-            )
+            let restored = Deployer::new(&game, &library, manifest)
+                .restore_vanilla()
+                .map_err(|e| e.to_string());
+            // REFramework counts as something this tool created.
+            let reframework = match installer {
+                Some(installer) => installer.uninstall().map_err(|e| e.to_string()),
+                None => Ok(Default::default()),
+            };
+            Outcome::Restored(restored, reframework)
         }));
     }
 
@@ -567,32 +694,49 @@ impl ModManagerApp {
                 self.info("Deploy finished");
             }
             Outcome::Deployed(Err(err)) => self.error(format!("Deploy failed: {err}")),
-            Outcome::Restored(Ok(report)) => {
-                self.info(format!(
-                    "Removed {} file(s) created by this tool",
-                    report.undeploy.removed.len()
-                ));
-                for path in &report.undeploy.modified {
-                    self.warn(format!(
-                        "Kept {} because it changed since deploy (a game update may have replaced it)",
-                        path.display()
-                    ));
+            Outcome::Restored(restored, reframework) => {
+                match reframework {
+                    Ok(report) => self.log_reframework_removal(&report),
+                    Err(err) => self.error(format!("Could not remove REFramework: {err}")),
                 }
-                if report.suggest_verify {
-                    self.warn(
-                        "Something looks off. Run Steam's \"Verify integrity of game files\" to be sure the game is vanilla.",
-                    );
-                } else {
-                    self.info("The game is back to vanilla");
-                }
+                self.refresh_reframework();
+                self.log_restore(restored);
             }
-            Outcome::Restored(Err(err)) => self.error(format!("Restore failed: {err}")),
+            Outcome::ReframeworkInstalled(Ok(record)) => {
+                self.info(format!(
+                    "Installed REFramework {} ({}) into the game folder",
+                    record.tag, record.asset_name
+                ));
+                if record.backed_up {
+                    self.info("The previous dinput8.dll was backed up and comes back on uninstall");
+                }
+                self.refresh_reframework();
+            }
+            Outcome::ReframeworkInstalled(Err(err)) => {
+                self.error(format!("REFramework install failed: {err}"));
+                self.refresh_reframework();
+            }
+            Outcome::ReframeworkRemoved(Ok(report)) => {
+                self.log_reframework_removal(&report);
+                self.refresh_reframework();
+            }
+            Outcome::ReframeworkRemoved(Err(err)) => {
+                self.error(format!("Could not remove REFramework: {err}"));
+            }
             Outcome::Imported(results) => {
                 for (source, result) in results {
                     match result {
                         Ok(mods) => {
                             for m in mods {
-                                self.info(format!("Imported {} from {source}", m.name));
+                                if m.has_options() {
+                                    self.info(format!(
+                                        "Imported {} ({} options) from {source}",
+                                        m.name,
+                                        m.options.len()
+                                    ));
+                                } else {
+                                    self.info(format!("Imported {} from {source}", m.name));
+                                }
                             }
                         }
                         Err(err) => self.error(format!("Could not import {source}: {err}")),

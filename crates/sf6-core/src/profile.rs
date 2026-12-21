@@ -16,6 +16,9 @@ pub const DEFAULT_PROFILE: &str = "Default";
 pub struct ProfileEntry {
     pub mod_id: ModId,
     pub enabled: bool,
+    /// Enabled option ids of the mod; `None` means the mod's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
 }
 
 /// A named set of mods; entry order is the load order (later wins).
@@ -124,6 +127,7 @@ impl Profile {
                 self.entries.push(ProfileEntry {
                     mod_id: m.id.clone(),
                     enabled: false,
+                    options: None,
                 });
                 added = true;
             }
@@ -131,13 +135,37 @@ impl Profile {
         removed || added
     }
 
-    /// Enabled mods in load order.
+    /// Enabled mods in load order, each narrowed to its enabled options.
+    /// Mods with no option enabled are left out.
     pub fn enabled_mods(&self, mods: &[Mod]) -> Vec<Mod> {
         self.entries
             .iter()
             .filter(|e| e.enabled)
-            .filter_map(|e| mods.iter().find(|m| m.id == e.mod_id).cloned())
+            .filter_map(|e| {
+                let m = mods.iter().find(|m| m.id == e.mod_id)?;
+                let options = m.resolve_options(e.options.as_deref());
+                (!options.is_empty()).then(|| m.with_options(&options))
+            })
             .collect()
+    }
+
+    /// Enabled option ids of `m`, in option order.
+    pub fn selected_options(&self, m: &Mod) -> Vec<String> {
+        let selection = self
+            .entries
+            .iter()
+            .find(|e| e.mod_id == m.id)
+            .and_then(|e| e.options.as_deref());
+        m.resolve_options(selection)
+    }
+
+    /// Turns one option of `m` on or off (see [`Mod::toggle_option`]).
+    pub fn set_option(&mut self, m: &Mod, option: &str, on: bool) {
+        let current = self.selected_options(m);
+        let next = m.toggle_option(&current, option, on);
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.mod_id == m.id) {
+            entry.options = Some(next);
+        }
     }
 
     pub fn is_enabled(&self, id: &ModId) -> bool {
@@ -283,7 +311,7 @@ impl ProfileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Category, ModKind};
+    use crate::model::{Category, ModFile, ModKind, ModOption, OptionRole};
 
     fn m(id: &str) -> Mod {
         Mod {
@@ -293,11 +321,56 @@ mod tests {
             version: None,
             description: None,
             category: Category::Other,
-            kind: ModKind::Pak,
             source_archive: String::new(),
             screenshot: None,
-            files: Vec::new(),
+            options: vec![ModOption {
+                id: "main".into(),
+                name: id.into(),
+                description: None,
+                role: OptionRole::Variant,
+                kind: ModKind::Pak,
+                files: Vec::new(),
+            }],
         }
+    }
+
+    fn with_addon(mut m: Mod) -> Mod {
+        m.options[0].files = vec![ModFile("natives/stm/a".into())];
+        m.options.push(ModOption {
+            id: "coat".into(),
+            name: "Remove the coat".into(),
+            description: None,
+            role: OptionRole::Addon,
+            kind: ModKind::LooseFiles,
+            files: vec![ModFile("natives/stm/a".into())],
+        });
+        m
+    }
+
+    #[test]
+    fn options_follow_the_profile() {
+        let mods = [with_addon(m("a"))];
+        let mut profile = Profile::new(DEFAULT_PROFILE);
+        profile.sync(&mods);
+        profile.entries[0].enabled = true;
+        assert_eq!(profile.selected_options(&mods[0]), ["main"]);
+        assert_eq!(profile.enabled_mods(&mods)[0].options.len(), 1);
+
+        profile.set_option(&mods[0], "coat", true);
+        let enabled = profile.enabled_mods(&mods);
+        let ids: Vec<_> = enabled[0].options.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["main", "coat"]);
+
+        // A mod with every option off deploys nothing.
+        profile.set_option(&mods[0], "main", false);
+        profile.set_option(&mods[0], "coat", false);
+        assert!(profile.enabled_mods(&mods).is_empty());
+
+        // The choice survives a save and load.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.toml");
+        profile.save(&path).unwrap();
+        assert_eq!(Profile::load_or_new(&path, "x").unwrap(), profile);
     }
 
     #[test]

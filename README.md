@@ -46,10 +46,10 @@ AppImage and Flatpak builds are described in [docs/packaging.md](docs/packaging.
 ## Using it
 
 1. Start `re-cap-mod-manager`. The game is detected automatically, or you can set its folder in **Settings**.
-2. Add mods with **Import archive…** (`.zip`/`.7z`) or **Import folder…**. Fluffy-style packs with several `modinfo.ini` variants become separate mods.
+2. Add mods with **Import archive…** (`.zip`/`.7z`) or **Import folder…**. One archive is one mod. Fluffy-style variant and addon folders inside it become options of that mod, chosen with the checkboxes under it. Variants that replace the same files are alternatives; addons (folders named "addon" or "optional") load after the variants and start off.
 3. Tick the mods you want. Drag **☰** to change load order; mods lower in the list win conflicts, which are marked with ⚠.
 4. Press **Deploy**. Press **Restore vanilla** to remove everything the manager created.
-5. Script and plugin mods need REFramework. The **REFramework** panel checks the install and Steam's launch options, and shows the line to paste.
+5. Script and plugin mods need REFramework. The **REFramework** panel checks the install and Steam's launch options, and shows the line to paste. Its **Download and install** button fetches the latest official build from GitHub, verifies it and installs `dinput8.dll`. It can update or uninstall it later, and **Restore vanilla** removes it too.
 
 The window fits the Steam Deck screen in Desktop Mode.
 

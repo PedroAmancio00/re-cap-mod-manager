@@ -2,8 +2,9 @@
 
 use eframe::egui::{self, Color32, RichText};
 use egui_dnd::dnd;
+use sf6_core::reframework::install::Channel;
 use sf6_core::reframework::{LaunchOptionsStatus, RECOMMENDED_LAUNCH_OPTIONS, REFRAMEWORK_DLL};
-use sf6_core::{Category, Mod, ModId, ModKind, Theme};
+use sf6_core::{Category, Mod, ModId, ModKind, ModOption, OptionRole, Theme};
 
 use crate::app::{CategoryFilter, LogLevel, ModManagerApp, ProfileDialog};
 use crate::worker::PickTarget;
@@ -14,6 +15,7 @@ const ERROR: Color32 = Color32::from_rgb(230, 80, 70);
 /// Things the mod list asks for while it is being drawn.
 enum ListAction {
     Toggle(ModId, bool),
+    ToggleOption(ModId, String, bool),
     Select(ModId),
 }
 
@@ -228,6 +230,13 @@ impl ModManagerApp {
                     if let Some(task) = &self.task {
                         ui.spinner();
                         ui.label(format!("{}…", task.label));
+                        if let Some(fraction) = task.fraction() {
+                            ui.add(
+                                egui::ProgressBar::new(fraction)
+                                    .desired_width(160.0)
+                                    .show_percentage(),
+                            );
+                        }
                     } else {
                         ui.label("Log");
                     }
@@ -318,6 +327,7 @@ impl ModManagerApp {
                         if let Some(m) = self.mods.iter().find(|m| &m.id == id) {
                             if self.matches_filter(m) {
                                 ui.horizontal(|ui| self.mod_row(ui, m, &mut actions));
+                                self.option_rows(ui, m, &mut actions);
                             }
                         }
                     }
@@ -325,13 +335,19 @@ impl ModManagerApp {
                     let response = dnd(ui, egui::Id::unique("mod_order")).show_vec(
                         &mut order,
                         |ui, id, handle, _state| {
-                            ui.horizontal(|ui| {
-                                handle.ui(ui, |ui| {
-                                    ui.label(RichText::new("☰").weak())
-                                        .on_hover_text("Drag to reorder");
+                            let m = self.mods.iter().find(|m| &m.id == id);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    handle.ui(ui, |ui| {
+                                        ui.label(RichText::new("☰").weak())
+                                            .on_hover_text("Drag to reorder");
+                                    });
+                                    if let Some(m) = m {
+                                        self.mod_row(ui, m, &mut actions);
+                                    }
                                 });
-                                if let Some(m) = self.mods.iter().find(|m| &m.id == id) {
-                                    self.mod_row(ui, m, &mut actions);
+                                if let Some(m) = m {
+                                    self.option_rows(ui, m, &mut actions);
                                 }
                             });
                         },
@@ -348,6 +364,7 @@ impl ModManagerApp {
         for action in actions {
             match action {
                 ListAction::Toggle(id, enabled) => self.set_enabled(&id, enabled),
+                ListAction::ToggleOption(id, option, on) => self.set_option(&id, &option, on),
                 ListAction::Select(id) => self.selected = Some(id),
             }
         }
@@ -371,12 +388,50 @@ impl ModManagerApp {
             ui.colored_label(WARN, "⚠ conflict")
                 .on_hover_text(format!("Shares files with: {}", names.join(", ")));
         }
-        ui.weak(kind_label(m.kind));
+        if m.has_options() {
+            let on = self.profile.selected_options(m).len();
+            ui.weak(format!("{on} of {} options", m.options.len()));
+        } else {
+            ui.weak(kind_label(m.kind()));
+        }
         if let Some(author) = &m.author {
             ui.weak(format!("by {author}"));
         }
         if let Some(version) = &m.version {
             ui.weak(format!("v{version}"));
+        }
+    }
+
+    /// Indented checkboxes for the options of a mod that has several.
+    fn option_rows(&self, ui: &mut egui::Ui, m: &Mod, actions: &mut Vec<ListAction>) {
+        if !m.has_options() {
+            return;
+        }
+        let mod_enabled = self.profile.is_enabled(&m.id);
+        let selected = self.profile.selected_options(m);
+        for option in &m.options {
+            ui.horizontal(|ui| {
+                ui.add_space(42.0);
+                let mut on = selected.contains(&option.id);
+                if ui
+                    .checkbox(&mut on, "")
+                    .on_hover_text(option_hint(option))
+                    .changed()
+                {
+                    actions.push(ListAction::ToggleOption(
+                        m.id.clone(),
+                        option.id.clone(),
+                        on,
+                    ));
+                }
+                let mut name = RichText::new(&option.name);
+                if !(on && mod_enabled) {
+                    name = name.weak();
+                }
+                ui.label(name);
+                ui.weak(role_label(option.role));
+                ui.weak(kind_label(option.kind));
+            });
         }
     }
 
@@ -419,7 +474,9 @@ impl ModManagerApp {
                     m.version.clone().unwrap_or_else(|| "—".into()),
                 );
                 row(ui, "Category", m.category.to_string());
-                row(ui, "Type", kind_label(m.kind).into());
+                if !m.has_options() {
+                    row(ui, "Type", kind_label(m.kind()).into());
+                }
                 row(ui, "Source", m.source_archive.clone());
             });
 
@@ -443,12 +500,43 @@ impl ModManagerApp {
                     ui.label(format!("• {}", self.mod_name(other)));
                 }
             }
-            ui.add_space(6.0);
-            egui::CollapsingHeader::new(format!("Files ({})", m.files.len())).show(ui, |ui| {
-                for file in &m.files {
-                    ui.small(&file.0);
+            if m.has_options() {
+                ui.add_space(6.0);
+                ui.strong("Options");
+                ui.weak("Variants that replace the same files are alternatives. Addons load last.");
+                let selected = self.profile.selected_options(&m);
+                for option in &m.options {
+                    let mut on = selected.contains(&option.id);
+                    let label = format!("{}  ·  {}", option.name, role_label(option.role));
+                    if ui
+                        .checkbox(&mut on, label)
+                        .on_hover_text(option_hint(option))
+                        .changed()
+                    {
+                        self.set_option(&m.id, &option.id, on);
+                    }
+                    if let Some(description) = &option.description {
+                        ui.indent(("option_description", &option.id), |ui| {
+                            ui.small(description);
+                        });
+                    }
                 }
-            });
+            }
+            ui.add_space(6.0);
+            for option in &m.options {
+                let title = if m.has_options() {
+                    format!("Files: {} ({})", option.name, option.files.len())
+                } else {
+                    format!("Files ({})", option.files.len())
+                };
+                egui::CollapsingHeader::new(title)
+                    .id_salt(("option_files", &m.id, &option.id))
+                    .show(ui, |ui| {
+                        for file in &option.files {
+                            ui.small(&file.0);
+                        }
+                    });
+            }
             ui.add_space(10.0);
             if ui
                 .add_enabled(!self.busy(), egui::Button::new("Remove from library…"))
@@ -598,11 +686,108 @@ impl ModManagerApp {
                     ui.weak("This tool never edits Steam's settings itself.");
                 }
                 ui.separator();
+                self.reframework_install_ui(ui);
+                ui.separator();
                 if ui.button("Check again").clicked() {
                     self.refresh_reframework();
                 }
             });
         self.show_reframework = open;
+    }
+
+    /// Download, update and uninstall controls of the REFramework window.
+    fn reframework_install_ui(&mut self, ui: &mut egui::Ui) {
+        let idle = !self.busy();
+        ui.strong("Install from GitHub");
+        match &self.reframework_record {
+            Some(record) => {
+                ui.label(format!(
+                    "Installed by this tool: {} build {} ({}).",
+                    record.channel.label(),
+                    record.tag,
+                    record.asset_name
+                ));
+            }
+            None => {
+                ui.weak("Downloads the official build and copies only dinput8.dll into the game folder.");
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Channel:");
+            ui.add_enabled_ui(idle, |ui| {
+                for channel in Channel::ALL {
+                    ui.selectable_value(&mut self.reframework_channel, channel, channel.label());
+                }
+            });
+        });
+        let channel = self.reframework_channel;
+        ui.hyperlink_to(
+            format!("github.com/{}", channel.repository()),
+            channel.releases_url(),
+        );
+        if channel == Channel::Stable {
+            ui.weak(
+                "Stable releases can lag behind game updates. Use Nightly if the game crashes.",
+            );
+        }
+        ui.horizontal(|ui| {
+            let label = if self.reframework_record.is_some() {
+                "Update to latest"
+            } else {
+                "Download and install"
+            };
+            if ui
+                .add_enabled(idle, egui::Button::new(label))
+                .on_hover_text(
+                    "Fetches the latest release from GitHub, checks its SHA-256 and installs dinput8.dll",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_reframework_install(&ctx);
+            }
+            if self.reframework_record.is_some()
+                && ui
+                    .add_enabled(idle, egui::Button::new("Uninstall"))
+                    .on_hover_text("Removes the dinput8.dll this tool installed")
+                    .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_reframework_uninstall(&ctx);
+            }
+        });
+        if let Some(task) = &self.task {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("{}…", task.label));
+                if let Some(fraction) = task.fraction() {
+                    ui.add(egui::ProgressBar::new(fraction).show_percentage());
+                }
+            });
+        }
+        ui.weak(
+            "Nothing is downloaded until you press the button. Restore vanilla also removes it.",
+        );
+    }
+}
+
+fn role_label(role: OptionRole) -> &'static str {
+    match role {
+        OptionRole::Variant => "variant",
+        OptionRole::Addon => "addon",
+    }
+}
+
+fn option_hint(option: &ModOption) -> String {
+    let what = match option.role {
+        OptionRole::Variant => {
+            "Variant: turning it on turns off variants that replace the same files."
+        }
+        OptionRole::Addon => "Addon: applied after the variants of this mod.",
+    };
+    match &option.description {
+        Some(description) => format!("{description}\n\n{what}"),
+        None => what.to_owned(),
     }
 }
 
