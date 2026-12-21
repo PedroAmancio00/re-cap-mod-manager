@@ -1,0 +1,616 @@
+//! Drawing the main window, panels and dialogs.
+
+use eframe::egui::{self, Color32, RichText};
+use egui_dnd::dnd;
+use sf6_core::reframework::{LaunchOptionsStatus, RECOMMENDED_LAUNCH_OPTIONS, REFRAMEWORK_DLL};
+use sf6_core::{Category, Mod, ModId, ModKind, Theme};
+
+use crate::app::{CategoryFilter, LogLevel, ModManagerApp, ProfileDialog};
+use crate::worker::PickTarget;
+
+const WARN: Color32 = Color32::from_rgb(230, 170, 40);
+const ERROR: Color32 = Color32::from_rgb(230, 80, 70);
+
+/// Things the mod list asks for while it is being drawn.
+enum ListAction {
+    Toggle(ModId, bool),
+    Select(ModId),
+}
+
+impl ModManagerApp {
+    pub fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.top_bar(ui, &ctx);
+        self.bottom_panel(ui);
+        egui::Panel::left("categories")
+            .resizable(true)
+            .default_size(180.0)
+            .min_size(140.0)
+            .show(ui, |ui| self.category_panel(ui));
+        egui::Panel::right("details")
+            .resizable(true)
+            .default_size(330.0)
+            .min_size(240.0)
+            .show(ui, |ui| self.details_panel(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.mod_list(ui));
+
+        self.settings_window(&ctx);
+        self.reframework_window(&ctx);
+        self.remove_dialog(&ctx);
+        self.profile_dialog_window(&ctx);
+    }
+
+    fn profile_dialog_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.profile_dialog.clone() else {
+            return;
+        };
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("profile_dialog")).show(ctx, |ui| {
+            let (title, action) = match &dialog {
+                ProfileDialog::New(_) => ("New profile", "Create"),
+                ProfileDialog::Duplicate(_) => ("Duplicate profile", "Duplicate"),
+                ProfileDialog::Rename(_) => ("Rename profile", "Rename"),
+                ProfileDialog::Delete => ("Delete profile?", "Delete"),
+            };
+            ui.heading(title);
+            match &mut dialog {
+                ProfileDialog::New(name)
+                | ProfileDialog::Duplicate(name)
+                | ProfileDialog::Rename(name) => {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(name)
+                            .hint_text("Profile name")
+                            .desired_width(260.0),
+                    );
+                    response.request_focus();
+                    // The field keeps focus, so Enter is read directly.
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        decision = Some(true);
+                    }
+                }
+                ProfileDialog::Delete => {
+                    ui.label(format!(
+                        "\"{}\" will be deleted. Mods stay in the library.",
+                        self.profile.name
+                    ));
+                }
+            }
+            if self.deployed && !matches!(dialog, ProfileDialog::Rename(_)) {
+                ui.weak("Mods are deployed: switching profile redeploys automatically.");
+            }
+            ui.horizontal(|ui| {
+                if ui.button(action).clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
+            });
+        });
+        match decision {
+            Some(true) => {
+                self.profile_dialog = None;
+                self.apply_profile_dialog(ctx, dialog);
+            }
+            Some(false) => self.profile_dialog = None,
+            None => self.profile_dialog = Some(dialog),
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::Panel::top("top_bar").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Profile:");
+                let mut chosen = None;
+                ui.add_enabled_ui(!self.busy(), |ui| {
+                    egui::ComboBox::from_id_salt("profile")
+                        .selected_text(&self.profile.name)
+                        .show_ui(ui, |ui| {
+                            for name in &self.profile_names {
+                                let selected = *name == self.profile.name;
+                                if ui.selectable_label(selected, name).clicked() && !selected {
+                                    chosen = Some(name.clone());
+                                }
+                            }
+                        });
+                    ui.menu_button("⋯", |ui| {
+                        if ui.button("New profile…").clicked() {
+                            self.profile_dialog = Some(ProfileDialog::New(String::new()));
+                        }
+                        if ui.button("Duplicate…").clicked() {
+                            let name = format!("{} copy", self.profile.name);
+                            self.profile_dialog = Some(ProfileDialog::Duplicate(name));
+                        }
+                        if ui.button("Rename…").clicked() {
+                            let name = self.profile.name.clone();
+                            self.profile_dialog = Some(ProfileDialog::Rename(name));
+                        }
+                        let can_delete = self.profile_names.len() > 1;
+                        if ui
+                            .add_enabled(can_delete, egui::Button::new("Delete…"))
+                            .clicked()
+                        {
+                            self.profile_dialog = Some(ProfileDialog::Delete);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Manage profiles");
+                });
+                if let Some(name) = chosen {
+                    self.switch_profile(ctx, &name);
+                }
+                ui.separator();
+
+                let idle = !self.busy();
+                let game_ok = self.game.is_ok();
+                if ui
+                    .add_enabled(
+                        idle && game_ok,
+                        egui::Button::new(RichText::new("Deploy").strong()),
+                    )
+                    .on_hover_text(
+                        "Build the patch PAK from enabled mods and copy REFramework files",
+                    )
+                    .clicked()
+                {
+                    self.start_deploy(ctx);
+                }
+                if ui
+                    .add_enabled(idle && game_ok, egui::Button::new("Restore vanilla"))
+                    .on_hover_text("Remove everything this tool created in the game folder")
+                    .clicked()
+                {
+                    self.start_restore(ctx);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(idle, egui::Button::new("Import archive…"))
+                    .clicked()
+                {
+                    self.start_import(ctx, false);
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new("Import folder…"))
+                    .clicked()
+                {
+                    self.start_import(ctx, true);
+                }
+                if ui.button("Open mods folder").clicked() {
+                    self.open_mods_folder();
+                }
+                ui.separator();
+                if ui.button("REFramework").clicked() {
+                    self.show_reframework = true;
+                }
+                if ui.button("Settings").clicked() {
+                    self.show_settings = true;
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| match &self.game {
+                Ok(game) => {
+                    ui.weak(format!("Game: {}", game.root.display()));
+                    if let Some(build) = &game.version_hint {
+                        ui.weak(format!("(build {build})"));
+                    }
+                    ui.weak(if self.deployed {
+                        "· mods deployed"
+                    } else {
+                        "· vanilla"
+                    });
+                }
+                Err(err) => {
+                    ui.colored_label(ERROR, format!("Game not found: {err}"));
+                }
+            });
+            if let Some(update) = &self.game_update {
+                ui.colored_label(
+                    WARN,
+                    format!(
+                        "The game was updated (build {} → {}) since the last deploy. \
+                         Restore vanilla, then deploy again.",
+                        update.deployed_build, update.current_build
+                    ),
+                );
+            }
+            ui.add_space(2.0);
+        });
+    }
+
+    fn bottom_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("log")
+            .resizable(true)
+            .default_size(120.0)
+            .min_size(60.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(task) = &self.task {
+                        ui.spinner();
+                        ui.label(format!("{}…", task.label));
+                    } else {
+                        ui.label("Log");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.weak("Using mods online may carry risk; prefer offline modes.");
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for line in &self.log {
+                            let text = RichText::new(&line.text).monospace();
+                            match line.level {
+                                LogLevel::Info => ui.label(text),
+                                LogLevel::Warn => ui.colored_label(WARN, text),
+                                LogLevel::Error => ui.colored_label(ERROR, text),
+                            };
+                        }
+                    });
+            });
+    }
+
+    fn category_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Categories");
+        ui.separator();
+        let mut categories: Vec<Category> = self.mods.iter().map(|m| m.category.clone()).collect();
+        categories.sort();
+        categories.dedup();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let all = format!("All ({})", self.mods.len());
+            ui.selectable_value(&mut self.filter, CategoryFilter::All, all);
+            for category in categories {
+                let count = self.mods.iter().filter(|m| m.category == category).count();
+                let label = format!("{category} ({count})");
+                ui.selectable_value(&mut self.filter, CategoryFilter::Only(category), label);
+            }
+        });
+    }
+
+    fn matches_filter(&self, m: &Mod) -> bool {
+        let category_ok = match &self.filter {
+            CategoryFilter::All => true,
+            CategoryFilter::Only(category) => &m.category == category,
+        };
+        let search = self.search.trim().to_lowercase();
+        let search_ok = search.is_empty()
+            || m.name.to_lowercase().contains(&search)
+            || m.author
+                .as_deref()
+                .is_some_and(|a| a.to_lowercase().contains(&search));
+        category_ok && search_ok
+    }
+
+    fn mod_list(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Mods");
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search…"));
+        });
+        let filtered = self.filter != CategoryFilter::All || !self.search.trim().is_empty();
+        ui.weak(if filtered {
+            "Clear the filter to reorder. Mods lower in the list win conflicts."
+        } else {
+            "Drag ☰ to change load order. Mods lower in the list win conflicts."
+        });
+        ui.separator();
+
+        if self.mods.is_empty() {
+            ui.label("No mods yet. Use \"Import archive…\" or \"Import folder…\" to add some.");
+            return;
+        }
+
+        let mut order: Vec<ModId> = self
+            .profile
+            .entries
+            .iter()
+            .map(|e| e.mod_id.clone())
+            .collect();
+        let mut actions = Vec::new();
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if filtered {
+                    for id in &order {
+                        if let Some(m) = self.mods.iter().find(|m| &m.id == id) {
+                            if self.matches_filter(m) {
+                                ui.horizontal(|ui| self.mod_row(ui, m, &mut actions));
+                            }
+                        }
+                    }
+                } else {
+                    let response = dnd(ui, egui::Id::unique("mod_order")).show_vec(
+                        &mut order,
+                        |ui, id, handle, _state| {
+                            ui.horizontal(|ui| {
+                                handle.ui(ui, |ui| {
+                                    ui.label(RichText::new("☰").weak())
+                                        .on_hover_text("Drag to reorder");
+                                });
+                                if let Some(m) = self.mods.iter().find(|m| &m.id == id) {
+                                    self.mod_row(ui, m, &mut actions);
+                                }
+                            });
+                        },
+                    );
+                    if response.final_update().is_some() {
+                        actions.clear();
+                    }
+                }
+            });
+
+        if !filtered {
+            self.reorder(&order);
+        }
+        for action in actions {
+            match action {
+                ListAction::Toggle(id, enabled) => self.set_enabled(&id, enabled),
+                ListAction::Select(id) => self.selected = Some(id),
+            }
+        }
+    }
+
+    fn mod_row(&self, ui: &mut egui::Ui, m: &Mod, actions: &mut Vec<ListAction>) {
+        let mut enabled = self.profile.is_enabled(&m.id);
+        if ui.checkbox(&mut enabled, "").changed() {
+            actions.push(ListAction::Toggle(m.id.clone(), enabled));
+        }
+        let selected = self.selected.as_ref() == Some(&m.id);
+        let mut name = RichText::new(&m.name);
+        if !enabled {
+            name = name.weak();
+        }
+        if ui.selectable_label(selected, name).clicked() {
+            actions.push(ListAction::Select(m.id.clone()));
+        }
+        if let Some(others) = self.conflicts.get(&m.id) {
+            let names: Vec<String> = others.iter().map(|o| self.mod_name(o)).collect();
+            ui.colored_label(WARN, "⚠ conflict")
+                .on_hover_text(format!("Shares files with: {}", names.join(", ")));
+        }
+        ui.weak(kind_label(m.kind));
+        if let Some(author) = &m.author {
+            ui.weak(format!("by {author}"));
+        }
+        if let Some(version) = &m.version {
+            ui.weak(format!("v{version}"));
+        }
+    }
+
+    fn details_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(m) = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.mods.iter().find(|m| &m.id == id))
+            .cloned()
+        else {
+            ui.heading("Details");
+            ui.weak("Select a mod to see its details.");
+            if !self.conflict_lines.is_empty() {
+                ui.separator();
+                ui.label(format!(
+                    "{} conflict(s) among enabled mods:",
+                    self.conflict_lines.len()
+                ));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for line in &self.conflict_lines {
+                        ui.small(line);
+                    }
+                });
+            }
+            return;
+        };
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading(&m.name);
+            egui::Grid::new("mod_meta").num_columns(2).show(ui, |ui| {
+                let row = |ui: &mut egui::Ui, key: &str, value: String| {
+                    ui.weak(key);
+                    ui.label(value);
+                    ui.end_row();
+                };
+                row(ui, "Author", m.author.clone().unwrap_or_else(|| "—".into()));
+                row(
+                    ui,
+                    "Version",
+                    m.version.clone().unwrap_or_else(|| "—".into()),
+                );
+                row(ui, "Category", m.category.to_string());
+                row(ui, "Type", kind_label(m.kind).into());
+                row(ui, "Source", m.source_archive.clone());
+            });
+
+            if let Some(screenshot) = &m.screenshot {
+                let path = self.library.root().join(&m.id.0).join(screenshot);
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Image::new(format!("file://{}", path.display()))
+                        .max_width(ui.available_width())
+                        .corner_radius(4.0),
+                );
+            }
+            if let Some(description) = &m.description {
+                ui.add_space(6.0);
+                ui.label(description);
+            }
+            if let Some(others) = self.conflicts.get(&m.id) {
+                ui.add_space(6.0);
+                ui.colored_label(WARN, "Conflicts with:");
+                for other in others {
+                    ui.label(format!("• {}", self.mod_name(other)));
+                }
+            }
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new(format!("Files ({})", m.files.len())).show(ui, |ui| {
+                for file in &m.files {
+                    ui.small(&file.0);
+                }
+            });
+            ui.add_space(10.0);
+            if ui
+                .add_enabled(!self.busy(), egui::Button::new("Remove from library…"))
+                .clicked()
+            {
+                self.confirm_remove = Some(m.id.clone());
+            }
+        });
+    }
+
+    fn remove_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.confirm_remove.clone() else {
+            return;
+        };
+        let name = self.mod_name(&id);
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("confirm_remove")).show(ctx, |ui| {
+            ui.heading("Remove mod?");
+            ui.label(format!(
+                "\"{name}\" and its files will be deleted from the library. \
+                 Deploy again afterwards to update the game."
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("Remove").clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    decision = Some(false);
+                }
+            });
+        });
+        match decision {
+            Some(true) => {
+                self.confirm_remove = None;
+                self.remove_mod(&id);
+            }
+            Some(false) => self.confirm_remove = None,
+            None => {}
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_settings;
+        let mut save = false;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label("Leave paths empty to detect them automatically.");
+                egui::Grid::new("settings").num_columns(3).show(ui, |ui| {
+                    ui.label("Game folder");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.game_path)
+                            .desired_width(320.0)
+                            .hint_text("auto"),
+                    );
+                    if ui
+                        .add_enabled(!self.busy(), egui::Button::new("Browse…"))
+                        .clicked()
+                    {
+                        self.start_pick(ctx, PickTarget::GamePath);
+                    }
+                    ui.end_row();
+
+                    ui.label("Steam folder");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.steam_root)
+                            .desired_width(320.0)
+                            .hint_text("auto"),
+                    );
+                    if ui
+                        .add_enabled(!self.busy(), egui::Button::new("Browse…"))
+                        .clicked()
+                    {
+                        self.start_pick(ctx, PickTarget::SteamRoot);
+                    }
+                    ui.end_row();
+
+                    ui.label("Theme");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.settings.theme, Theme::System, "System");
+                        ui.selectable_value(&mut self.settings.theme, Theme::Dark, "Dark");
+                        ui.selectable_value(&mut self.settings.theme, Theme::Light, "Light");
+                    });
+                    ui.end_row();
+                });
+                ui.separator();
+                ui.weak(format!("Mod library: {}", self.library.root().display()));
+                ui.weak(format!("Config: {}", self.config_path.display()));
+                if ui.button("Save").clicked() {
+                    save = true;
+                }
+            });
+        self.show_settings = open;
+        if save {
+            self.save_settings(ctx);
+        }
+    }
+
+    fn reframework_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_reframework;
+        egui::Window::new("REFramework")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                let Some(status) = &self.reframework else {
+                    ui.label("Locate the game first.");
+                    return;
+                };
+                if status.installed {
+                    ui.label(format!("✔ REFramework installed ({REFRAMEWORK_DLL} found)."));
+                } else {
+                    ui.colored_label(
+                        WARN,
+                        format!("REFramework not found ({REFRAMEWORK_DLL} is missing from the game folder)."),
+                    );
+                    ui.weak("Script and plugin mods need REFramework to work.");
+                }
+                ui.separator();
+                match &status.launch_options {
+                    LaunchOptionsStatus::Configured(options) => {
+                        ui.label("✔ The Proton DLL override is set in Steam's launch options:");
+                        ui.monospace(options);
+                    }
+                    LaunchOptionsStatus::Missing(options) => {
+                        ui.colored_label(WARN, "The launch options lack the DLL override:");
+                        ui.monospace(options);
+                    }
+                    LaunchOptionsStatus::Unknown => {
+                        ui.colored_label(WARN, "No launch options found for the game.");
+                    }
+                }
+                if !matches!(status.launch_options, LaunchOptionsStatus::Configured(_)) {
+                    ui.add_space(6.0);
+                    ui.label(
+                        "In Steam: right-click Street Fighter 6 → Properties → \
+                         Launch Options, then paste:",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.monospace(RECOMMENDED_LAUNCH_OPTIONS);
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(RECOMMENDED_LAUNCH_OPTIONS.to_owned());
+                        }
+                    });
+                    ui.weak("This tool never edits Steam's settings itself.");
+                }
+                ui.separator();
+                if ui.button("Check again").clicked() {
+                    self.refresh_reframework();
+                }
+            });
+        self.show_reframework = open;
+    }
+}
+
+fn kind_label(kind: ModKind) -> &'static str {
+    match kind {
+        ModKind::Pak => "PAK",
+        ModKind::LooseFiles => "Loose files",
+        ModKind::REFrameworkScript => "REF script",
+        ModKind::REFrameworkPlugin => "REF plugin",
+    }
+}

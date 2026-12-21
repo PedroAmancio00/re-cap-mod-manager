@@ -41,6 +41,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+AppImage and Flatpak builds are described in [docs/packaging.md](docs/packaging.md).
+
+## Using it
+
+1. Start `re-cap-mod-manager`. The game is detected automatically, or you can set its folder in **Settings**.
+2. Add mods with **Import archive…** (`.zip`/`.7z`) or **Import folder…**. Fluffy-style packs with several `modinfo.ini` variants become separate mods.
+3. Tick the mods you want. Drag **☰** to change load order; mods lower in the list win conflicts, which are marked with ⚠.
+4. Press **Deploy**. Press **Restore vanilla** to remove everything the manager created.
+5. Script and plugin mods need REFramework. The **REFramework** panel checks the install and Steam's launch options, and shows the line to paste.
+
+The window fits the Steam Deck screen in Desktop Mode.
+
 ## Safety
 
 Using mods online may carry risk. Prefer offline modes when playing with mods.

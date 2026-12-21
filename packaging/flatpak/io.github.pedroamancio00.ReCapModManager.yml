@@ -1,0 +1,48 @@
+# Flatpak manifest for RE:CAP Mod Manager.
+#
+# cargo-sources.json is generated from Cargo.lock and is not committed.
+# See docs/packaging.md for how to generate it and build the Flatpak.
+id: io.github.pedroamancio00.ReCapModManager
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: re-cap-mod-manager
+finish-args:
+  # Display and GPU.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Default Steam locations: read Steam's library list, app manifests and
+  # launch options, and write the patch PAK into the game folder.
+  # Libraries on other drives must be granted by the user (docs/packaging.md).
+  - --filesystem=~/.local/share/Steam
+  - --filesystem=~/.steam
+  # Flatpak Steam.
+  - --filesystem=~/.var/app/com.valvesoftware.Steam/.local/share/Steam
+  - --filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/re-cap-mod-manager/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: re-cap-mod-manager
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --locked -p re-cap-app
+      - install -Dm755 target/release/re-cap-mod-manager /app/bin/re-cap-mod-manager
+      - install -Dm644 packaging/linux/${FLATPAK_ID}.desktop /app/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 packaging/linux/${FLATPAK_ID}.svg /app/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+      - install -Dm644 packaging/linux/${FLATPAK_ID}.metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - dist
+          - .flatpak-builder
+          - build-dir
+      - cargo-sources.json

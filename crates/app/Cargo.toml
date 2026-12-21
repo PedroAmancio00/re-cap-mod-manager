@@ -17,6 +17,11 @@ anyhow.workspace = true
 eframe.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+egui_dnd = "0.19"
+egui_extras = { version = "0.38", features = ["all_loaders"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "pollster"] }
+directories = "6"
 
 [lints]
 workspace = true
