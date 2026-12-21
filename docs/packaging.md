@@ -67,8 +67,13 @@ patch PAK and REFramework files into the game folder. The manifest grants:
 | `--filesystem=~/.steam` | Native Steam symlinks used by some distributions |
 | `--filesystem=~/.var/app/com.valvesoftware.Steam/.local/share/Steam` | Flatpak Steam |
 | `--filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam` | Flatpak Steam (older layout) |
+| `--filesystem=~/.var/app/com.valvesoftware.Steam/.steam:ro` | Flatpak Steam's `registry.vdf`, read to tell whether the game is running |
 | `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc`, `--device=dri` | Window and GPU rendering |
 | `--share=network` | Downloading REFramework from GitHub, only when the user presses the button in the REFramework window |
+
+Inside the sandbox the app cannot see the game's process, so it reads Steam's
+`registry.vdf` (`apps/1364780/Running`) to know whether the game is running.
+Native builds check the process list instead.
 
 The mod library, profiles, config and deploy manifest stay inside the
 sandbox's own XDG directories (`~/.var/app/<app id>/`), so they need no extra
