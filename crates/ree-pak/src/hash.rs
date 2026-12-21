@@ -61,14 +61,12 @@ pub fn murmur3_32(data: &[u8], seed: u32) -> u32 {
     let mix = |k: u32| k.wrapping_mul(C1).rotate_left(15).wrapping_mul(C2);
 
     let mut h = seed;
-    let mut blocks = data.chunks_exact(4);
-    for block in &mut blocks {
-        let k = u32::from_le_bytes([block[0], block[1], block[2], block[3]]);
-        h ^= mix(k);
+    let (blocks, tail) = data.as_chunks::<4>();
+    for block in blocks {
+        h ^= mix(u32::from_le_bytes(*block));
         h = h.rotate_left(13).wrapping_mul(5).wrapping_add(0xe654_6b64);
     }
 
-    let tail = blocks.remainder();
     if !tail.is_empty() {
         let k = tail
             .iter()
