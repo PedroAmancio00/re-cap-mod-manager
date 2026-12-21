@@ -11,6 +11,7 @@ pub mod library;
 pub mod model;
 pub mod profile;
 pub mod reframework;
+pub mod running;
 pub mod steam;
 
 pub use config::{Config, Theme};
