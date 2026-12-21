@@ -1,0 +1,25 @@
+"AppState"
+{
+	"appid"		"1364780"
+	"universe"		"1"
+	"name"		"Street Fighter 6"
+	"StateFlags"		"4"
+	"installdir"		"Street Fighter 6"
+	"LastUpdated"		"1700000000"
+	"SizeOnDisk"		"70000000000"
+	"StagingSize"		"0"
+	"buildid"		"12345678"
+	"LastOwner"		"0"
+	"AutoUpdateBehavior"		"0"
+	"AllowOtherDownloadsWhileRunning"		"0"
+	"ScheduledAutoUpdate"		"0"
+	"InstalledDepots"
+	{
+	}
+	"UserConfig"
+	{
+	}
+	"MountedConfig"
+	{
+	}
+}
