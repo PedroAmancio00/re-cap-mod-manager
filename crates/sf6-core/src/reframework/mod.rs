@@ -1,4 +1,7 @@
-//! Detecting REFramework and its Proton DLL override.
+//! Detecting REFramework and its Proton DLL override, and installing it
+//! from GitHub (see [`install`]).
+
+pub mod install;
 
 use std::path::{Path, PathBuf};
 
