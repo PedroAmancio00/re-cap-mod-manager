@@ -24,13 +24,44 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         APP_TITLE,
         options,
-        Box::new(|_cc| Ok(Box::<ModManagerApp>::default())),
+        Box::new(|_cc| Ok(Box::new(ModManagerApp::new()))),
     )
     .map_err(|err| anyhow::anyhow!("failed to start the GUI: {err}"))
 }
 
-#[derive(Default)]
-struct ModManagerApp;
+struct ModManagerApp {
+    /// Human-readable result of game detection.
+    game_status: String,
+}
+
+impl ModManagerApp {
+    fn new() -> Self {
+        Self {
+            game_status: detect_game_status(),
+        }
+    }
+}
+
+fn detect_game_status() -> String {
+    let config = match sf6_core::Config::default_path().and_then(|p| sf6_core::Config::load(&p)) {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::warn!(%err, "using default config");
+            sf6_core::Config::default()
+        }
+    };
+    match sf6_core::detect_game_for_current_user(&config) {
+        Ok(install) => format!(
+            "Game found: {} (build {})",
+            install.root.display(),
+            install.version_hint.as_deref().unwrap_or("unknown")
+        ),
+        Err(err) => {
+            tracing::warn!(%err, "game detection failed");
+            format!("Game not found: {err}")
+        }
+    }
+}
 
 impl eframe::App for ModManagerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -40,6 +71,8 @@ impl eframe::App for ModManagerApp {
                 "Street Fighter 6 (Steam app {}) mod manager for Linux.",
                 sf6_core::SF6_APP_ID
             ));
+            ui.separator();
+            ui.label(&self.game_status);
         });
     }
 }
