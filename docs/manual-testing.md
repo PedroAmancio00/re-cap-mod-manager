@@ -24,3 +24,9 @@ Run these on a real Street Fighter 6 install before a release. Use offline modes
 ## Game update
 - [ ] After a game update, the app warns that the build id changed.
 - [ ] Restore vanilla keeps any patch file that the update replaced.
+
+## Packaging
+- [ ] The AppImage starts, shows its icon in the launcher and finds the game.
+- [ ] The Flatpak finds the game in `~/.local/share/Steam` and in Flatpak Steam.
+- [ ] With the game on another drive, the Flatpak finds it after `flatpak override --filesystem=<library>`.
+- [ ] Deploy and restore vanilla work from the Flatpak.

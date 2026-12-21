@@ -41,6 +41,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+AppImage and Flatpak builds are described in [docs/packaging.md](docs/packaging.md).
+
 ## Using it
 
 1. Start `re-cap-mod-manager`. The game is detected automatically, or you can set its folder in **Settings**.
