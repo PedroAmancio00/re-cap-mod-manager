@@ -1,0 +1,22 @@
+[package]
+name = "re-cap-app"
+description = "Native Linux mod manager for Street Fighter 6"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "re-cap-mod-manager"
+path = "src/main.rs"
+
+[dependencies]
+sf6-core.workspace = true
+anyhow.workspace = true
+eframe.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
