@@ -19,4 +19,4 @@ pub use error::PakError;
 pub use hash::{murmur3_32, PathHash};
 pub use header::{FeatureFlags, PakHeader, MAGIC};
 pub use reader::PakReader;
-pub use writer::{PakWriter, WriteCompression};
+pub use writer::{is_streamed_media, PakWriter, WriteCompression};

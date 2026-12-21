@@ -13,11 +13,29 @@ const ZSTD_LEVEL: i32 = 3;
 /// How the writer stores entry payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WriteCompression {
-    /// Store payloads as-is.
+    /// Store payloads as-is, like community patch PAK writers do. This is
+    /// the safe choice for patch PAKs.
     #[default]
     Store,
     /// Compress with zstd, falling back to storing when that is not smaller.
+    /// Streamed media is always stored (see [`is_streamed_media`]).
     Zstd,
+}
+
+/// Whether `data` is media the game streams straight from the PAK (movies,
+/// Wwise sound banks and packages). Such entries must be stored
+/// uncompressed: a compressed movie can hang the game on start-up.
+///
+/// The magic numbers are the ones REE.Packer checks before compressing.
+pub fn is_streamed_media(data: &[u8]) -> bool {
+    let (Some(first), Some(second)) = (data.get(0..4), data.get(4..8)) else {
+        return false;
+    };
+    matches!(
+        first,
+        // ASF/WMV header GUID start, "REMV", "BKHD" (Wwise bank), "AKPK" (Wwise package)
+        [0x30, 0x26, 0xB2, 0x75] | b"REMV" | b"BKHD" | b"AKPK"
+    ) || second == b"ftyp" // MP4/MOV
 }
 
 /// Streams a v4.0 PAK with no feature flags and an unencrypted entry table,
@@ -78,6 +96,7 @@ impl<W: Write + Seek> PakWriter<W> {
 
         let compressed = match self.compression {
             WriteCompression::Store => None,
+            WriteCompression::Zstd if is_streamed_media(data) => None,
             WriteCompression::Zstd => {
                 Some(zstd::bulk::compress(data, ZSTD_LEVEL)?).filter(|c| c.len() < data.len())
             }
@@ -101,6 +120,10 @@ impl<W: Write + Seek> PakWriter<W> {
     }
 
     /// Writes the header and entry table, and returns the underlying writer.
+    ///
+    /// The table is sorted by hash (upper half, then lower half), as in the
+    /// game's own PAKs and those of community tools: the game may search it
+    /// by hash instead of reading it in order.
     pub fn finish(mut self) -> Result<W, PakError> {
         let count = self.entries.len() as u32;
         if count != self.expected_entries {
@@ -110,6 +133,7 @@ impl<W: Write + Seek> PakWriter<W> {
             });
         }
 
+        self.entries.sort_by_key(|e| e.hash.as_u64());
         let mut head = Vec::with_capacity(HEADER_SIZE + self.entries.len() * ENTRY_SIZE);
         head.extend_from_slice(&MAGIC);
         head.extend_from_slice(&[4, 0]); // version 4.0
@@ -185,6 +209,57 @@ mod tests {
         let compression = |p| pak.find_path(p).unwrap().compression().unwrap();
         assert_eq!(compression("compressible"), Compression::Zstd);
         assert_eq!(compression("tiny"), Compression::None);
+    }
+
+    #[test]
+    fn entry_table_is_sorted_by_hash() {
+        let names: Vec<String> = (0..40)
+            .map(|i| format!("natives/stm/file_{i}.tex.1"))
+            .collect();
+        let entries: Vec<(&str, Vec<u8>)> = names
+            .iter()
+            .map(|n| (n.as_str(), n.clone().into_bytes()))
+            .collect();
+        let bytes = write(&entries, WriteCompression::Store);
+        let mut reader = PakReader::new(Cursor::new(bytes)).unwrap();
+        let keys: Vec<u64> = reader.entries().iter().map(|e| e.hash.as_u64()).collect();
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        assert_eq!(keys, sorted);
+        for (name, data) in &entries {
+            assert_eq!(&reader.read_path(name).unwrap().unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn streamed_media_is_never_compressed() {
+        // An MP4/MOV header followed by very compressible data.
+        let mut movie = b"\0\0\0\x20ftypqt  ".to_vec();
+        movie.extend(std::iter::repeat_n(0u8, 4096));
+        let mut bank = b"BKHD".to_vec();
+        bank.extend(std::iter::repeat_n(7u8, 4096));
+        assert!(is_streamed_media(&movie) && is_streamed_media(&bank));
+        assert!(!is_streamed_media(b"MESH\0\0\0\0"));
+        assert!(!is_streamed_media(b"tiny"));
+
+        let bytes = write(
+            &[
+                ("natives/stm/streaming/title_start.mov.1", movie.clone()),
+                ("natives/stm/sound.bnk.2.x64", bank.clone()),
+            ],
+            WriteCompression::Zstd,
+        );
+        let mut reader = PakReader::new(Cursor::new(bytes)).unwrap();
+        for entry in reader.entries() {
+            assert!(matches!(entry.compression(), Ok(Compression::None)));
+        }
+        assert_eq!(
+            reader
+                .read_path("natives/stm/streaming/title_start.mov.1")
+                .unwrap()
+                .unwrap(),
+            movie
+        );
     }
 
     #[test]
