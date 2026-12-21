@@ -15,6 +15,9 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # Only used when the user presses "Download and install" in the
+  # REFramework window (GitHub API and release downloads).
+  - --share=network
   # Default Steam locations: read Steam's library list, app manifests and
   # launch options, and write the patch PAK into the game folder.
   # Libraries on other drives must be granted by the user (docs/packaging.md).

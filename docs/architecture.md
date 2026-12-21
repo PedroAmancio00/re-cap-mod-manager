@@ -18,6 +18,8 @@ app (egui GUI)  ──▶  sf6-core (domain logic)  ──▶  ree-pak (PAK form
 | Mod library | `~/.local/share/sf6-mod-manager/mods/<mod_id>/` |
 | Profiles | `~/.local/share/sf6-mod-manager/profiles/*.toml` |
 | Deploy manifest | `~/.local/share/sf6-mod-manager/deploy.json` |
+| REFramework install record | `~/.local/share/sf6-mod-manager/reframework.json` |
+| Backup of a `dinput8.dll` found before installing REFramework | `~/.local/share/sf6-mod-manager/reframework-backup/` |
 
 ## Safety rules
 
@@ -25,6 +27,7 @@ app (egui GUI)  ──▶  sf6-core (domain logic)  ──▶  ree-pak (PAK form
 - Deploys are atomic: build in a temporary directory, move into place, roll back on failure.
 - The previous deploy manifest is backed up before every deploy.
 - No game assets in the repository, including test fixtures.
+- The network is used only when the user presses the REFramework download button.
 
 ## Deploy (`sf6-core::deploy`)
 
@@ -42,3 +45,21 @@ app (egui GUI)  ──▶  sf6-core (domain logic)  ──▶  ree-pak (PAK form
 **Restore vanilla** runs undeploy, then recommends Steam's "Verify integrity of game files" in two cases: a deployed file had changed, or patch PAKs exist after a gap in the numbering.
 
 **Game updates** are detected by comparing the Steam build id stored in the manifest with the current one.
+
+## REFramework install (`sf6-core::reframework::install`)
+
+The REFramework window can download REFramework from its official GitHub
+releases: `praydog/REFramework-nightly` (default) or `praydog/REFramework`.
+
+1. Ask the GitHub API for the latest release and pick `SF6.zip`, or else the
+   all-games `REFramework.zip` that newer nightlies ship.
+2. Download it (at most 256 MiB), then check its size and the SHA-256 that
+   GitHub publishes for release assets, when the release has one.
+3. Take only `dinput8.dll` out of the archive, as REFramework's instructions
+   say for non-VR use, and write it into the game folder through a temporary
+   file and a rename.
+4. Record the release and the DLL's SHA-256 in `reframework.json`. A
+   `dinput8.dll` that was there before (not ours) is backed up once.
+
+Uninstall (and Restore vanilla) deletes the DLL only if it still matches the
+record, then puts the backup back. A DLL changed by hand is left alone.

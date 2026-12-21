@@ -68,6 +68,7 @@ patch PAK and REFramework files into the game folder. The manifest grants:
 | `--filesystem=~/.var/app/com.valvesoftware.Steam/.local/share/Steam` | Flatpak Steam |
 | `--filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam` | Flatpak Steam (older layout) |
 | `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc`, `--device=dri` | Window and GPU rendering |
+| `--share=network` | Downloading REFramework from GitHub, only when the user presses the button in the REFramework window |
 
 The mod library, profiles, config and deploy manifest stay inside the
 sandbox's own XDG directories (`~/.var/app/<app id>/`), so they need no extra
