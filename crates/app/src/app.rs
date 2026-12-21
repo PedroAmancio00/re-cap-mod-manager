@@ -240,6 +240,23 @@ impl ModManagerApp {
         }
     }
 
+    /// Puts a plain-text report of the game folder and last deploy on the
+    /// clipboard, and also writes it to the log file output.
+    pub fn copy_diagnostics(&mut self, ctx: &egui::Context) {
+        let Ok(game) = self.game.clone() else {
+            self.warn("Locate the game first");
+            return;
+        };
+        let manifest = Deployer::new(&game, &self.library, self.manifest_path.clone())
+            .manifest()
+            .ok()
+            .flatten();
+        let text = sf6_core::diagnostics::report(&game, manifest.as_ref());
+        tracing::info!("diagnostics:\n{text}");
+        ctx.copy_text(text);
+        self.info("Diagnostics copied to the clipboard");
+    }
+
     fn reframework_installer(&self) -> Option<Installer> {
         let game = self.game.as_ref().ok()?;
         let state_dir = Installer::default_state_dir().ok()?;
