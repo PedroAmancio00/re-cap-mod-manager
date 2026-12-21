@@ -71,10 +71,14 @@ pub struct DeployPlan {
     pub conflicts: Vec<Conflict>,
 }
 
-/// Builds the plan for `mods`, given in load order (later mods win).
+/// Builds the plan for `mods`, given in load order (later mods win). Every
+/// option of each mod is deployed, so callers pass mods narrowed to the
+/// enabled options (see [`Mod::with_options`]).
 ///
-/// Within a mod, its `.pak` files are applied in file-name order, then its
-/// loose `natives/` files.
+/// Within a mod, options apply in their order (variants, then addons). Within
+/// an option, its `.pak` files are applied in file-name order, then its loose
+/// `natives/` files. Options of one mod overriding each other are expected and
+/// not reported as conflicts.
 pub fn plan_deploy(library: &ModLibrary, mods: &[Mod]) -> Result<DeployPlan, DeployError> {
     let mut entries: Vec<PlannedEntry> = Vec::new();
     let mut entry_index: HashMap<PathHash, usize> = HashMap::new();
@@ -90,11 +94,14 @@ pub fn plan_deploy(library: &ModLibrary, mods: &[Mod]) -> Result<DeployPlan, Dep
         }
     };
 
-    for m in mods {
-        let files_dir = library.files_dir(&m.id);
+    for (m, option) in mods
+        .iter()
+        .flat_map(|m| m.options.iter().map(move |o| (m, o)))
+    {
+        let files_dir = library.option_dir(&m.id, &option.id);
         let mut paks: Vec<&str> = Vec::new();
         let mut loose: Vec<&str> = Vec::new();
-        for file in &m.files {
+        for file in &option.files {
             let path = file.0.as_str();
             if path.starts_with("natives/") {
                 loose.push(path);

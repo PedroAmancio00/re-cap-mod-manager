@@ -108,6 +108,14 @@ fn find_child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
         .map(|e| e.path())
 }
 
+/// Reads `modinfo.ini` in `dir`, if there is one.
+pub fn read_modinfo_in(dir: &Path) -> Result<Option<ModInfo>, ImportError> {
+    match find_child_ci(dir, MODINFO_FILE) {
+        Some(path) if path.is_file() => read_modinfo(dir).map(Some),
+        _ => Ok(None),
+    }
+}
+
 fn read_modinfo(dir: &Path) -> Result<ModInfo, ImportError> {
     let path = find_child_ci(dir, MODINFO_FILE).expect("checked by caller");
     let bytes = fs::read(&path).map_err(|e| ImportError::io(&path, e))?;

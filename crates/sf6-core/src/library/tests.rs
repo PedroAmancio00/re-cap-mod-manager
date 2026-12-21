@@ -50,8 +50,12 @@ fn sample_pack(dir: &Path) -> PathBuf {
     src
 }
 
+fn option_ids(m: &Mod) -> Vec<&str> {
+    m.options.iter().map(|o| o.id.as_str()).collect()
+}
+
 #[test]
-fn imports_zip_with_variants() {
+fn imports_zip_with_variants_as_one_mod() {
     let dir = tempfile::tempdir().unwrap();
     let src = sample_pack(dir.path());
     let archive = dir.path().join("ryu_gi_pack.zip");
@@ -59,35 +63,38 @@ fn imports_zip_with_variants() {
 
     let library = ModLibrary::new(dir.path().join("library"));
     let mods = library.import(&archive).unwrap();
-    assert_eq!(mods.len(), 2);
+    assert_eq!(mods.len(), 1);
 
-    let black = &mods[0];
-    assert_eq!(black.id, ModId("ryu-black-gi".into()));
+    let ryu = &mods[0];
+    assert_eq!(ryu.id, ModId("ryu-gi".into()));
+    assert_eq!(ryu.name, "Ryu Gi");
+    assert_eq!(ryu.author.as_deref(), Some("Tester"));
+    assert_eq!(ryu.category, Category::Character("Ryu".into()));
+    assert_eq!(ryu.source_archive, "ryu_gi_pack.zip");
+    assert_eq!(ryu.screenshot.as_deref(), Some("screenshot.jpg"));
+    assert!(library.root().join("ryu-gi/screenshot.jpg").is_file());
+
+    assert_eq!(option_ids(ryu), ["ryu-black-gi", "ryu-white-gi"]);
+    let (black, white) = (&ryu.options[0], &ryu.options[1]);
+    assert_eq!(black.name, "Ryu Black Gi");
     assert_eq!(black.kind, ModKind::Pak);
-    assert_eq!(black.author.as_deref(), Some("Tester"));
-    assert_eq!(black.category, Category::Character("Ryu".into()));
-    assert_eq!(black.source_archive, "ryu_gi_pack.zip");
-
-    let white = &mods[1];
+    assert_eq!(black.role, OptionRole::Variant);
     assert_eq!(white.kind, ModKind::LooseFiles);
-    assert_eq!(white.screenshot.as_deref(), Some("screenshot.jpg"));
+    assert_eq!(ryu.kind(), ModKind::Pak);
     assert_eq!(
         fs::read(
             library
-                .files_dir(&white.id)
+                .option_dir(&ryu.id, &white.id)
                 .join("natives/stm/chara/a.tex.1")
         )
         .unwrap(),
         b"white"
     );
-    assert!(library.root().join("ryu-white-gi/screenshot.jpg").is_file());
+    // A PAK variant and a loose-file variant do not overlap: both on.
+    assert_eq!(ryu.default_options(), ["ryu-black-gi", "ryu-white-gi"]);
 
     // Round trip through mod.toml.
-    assert_eq!(library.list().unwrap(), {
-        let mut sorted = mods.clone();
-        sorted.sort_by(|a, b| a.name.cmp(&b.name));
-        sorted
-    });
+    assert_eq!(library.list().unwrap(), mods);
     // Staging directories are cleaned up.
     let leftovers: Vec<_> = fs::read_dir(library.root())
         .unwrap()
@@ -95,6 +102,99 @@ fn imports_zip_with_variants() {
         .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
         .collect();
     assert!(leftovers.is_empty());
+}
+
+/// The layout of a common Nexus download: sibling option folders with their
+/// own `modinfo.ini`, one of them an addon, and no enclosing `modinfo.ini`.
+#[test]
+fn groups_sibling_folders_and_detects_addons() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    touch(
+        &src,
+        "Mai Outfit.3 Retouching/modinfo.ini",
+        b"name=Mai Outfit.3 Retouching\nauthor=Someone\nversion=1.3\n",
+    );
+    touch(
+        &src,
+        "Mai Outfit.3 Retouching/natives/stm/mai/body.mesh.1",
+        b"base",
+    );
+    touch(
+        &src,
+        "zAddon. Remove the coat/modinfo.ini",
+        b"name=zAddon. Remove the coat\nauthor=Someone\nversion=1.3\ndescription=No coat\n",
+    );
+    touch(
+        &src,
+        "zAddon. Remove the coat/natives/stm/mai/body.mesh.1",
+        b"no coat",
+    );
+    let archive = dir
+        .path()
+        .join("Mai Outfit.3 Retouching-2715-1-3-1754655935.zip");
+    zip_dir(&src, &archive);
+
+    let library = ModLibrary::new(dir.path().join("library"));
+    let mods = library.import(&archive).unwrap();
+    assert_eq!(mods.len(), 1);
+    let mai = &mods[0];
+    assert_eq!(mai.name, "Mai Outfit.3 Retouching");
+    assert_eq!(mai.author.as_deref(), Some("Someone"));
+    assert_eq!(mai.version.as_deref(), Some("1.3"));
+    assert_eq!(mai.description, None);
+    assert_eq!(mai.category, Category::Character("Mai".into()));
+    assert_eq!(
+        option_ids(mai),
+        ["mai-outfit-3-retouching", "zaddon-remove-the-coat"]
+    );
+    assert_eq!(mai.options[1].role, OptionRole::Addon);
+    assert_eq!(mai.options[1].description.as_deref(), Some("No coat"));
+    // The base is on by default, the addon is not.
+    assert_eq!(mai.default_options(), ["mai-outfit-3-retouching"]);
+}
+
+#[test]
+fn download_suffixes_are_removed_from_names() {
+    assert_eq!(
+        clean_download_name("Mai Outfit.3 Retouching-2715-1-3-1754655935"),
+        "Mai Outfit.3 Retouching"
+    );
+    assert_eq!(clean_download_name("Faster-Startup-2"), "Faster-Startup-2");
+    assert_eq!(clean_download_name("1754655935"), "1754655935");
+}
+
+#[test]
+fn migrates_mods_from_the_old_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = ModLibrary::new(dir.path().join("library"));
+    let mod_dir = library.root().join("old");
+    touch(&mod_dir, "files/natives/stm/a.tex.1", b"a");
+    touch(
+        &mod_dir,
+        "mod.toml",
+        br#"id = "old"
+name = "Old Mod"
+source_archive = "old.zip"
+kind = "LooseFiles"
+files = ["natives/stm/a.tex.1"]
+
+[category]
+type = "Other"
+"#,
+    );
+
+    let m = library.get(&ModId("old".into())).unwrap();
+    assert_eq!(option_ids(&m), ["main"]);
+    assert_eq!(m.options[0].name, "Old Mod");
+    assert_eq!(m.kind(), ModKind::LooseFiles);
+    assert!(library
+        .option_dir(&m.id, "main")
+        .join("natives/stm/a.tex.1")
+        .is_file());
+    assert!(!mod_dir.join("files").exists());
+    // The rewritten mod.toml reads back the same.
+    assert_eq!(library.get(&m.id).unwrap(), m);
 }
 
 #[test]
@@ -107,7 +207,8 @@ fn imports_7z_and_folder() {
     let from_folder = library.import(&src).unwrap();
     assert_eq!(from_folder.len(), 1);
     assert_eq!(from_folder[0].name, "Cammy HUD");
-    assert_eq!(from_folder[0].kind, ModKind::REFrameworkScript);
+    assert_eq!(from_folder[0].kind(), ModKind::REFrameworkScript);
+    assert!(!from_folder[0].has_options());
     assert_eq!(from_folder[0].category, Category::Character("Cammy".into()));
 
     let archive = dir.path().join("cammy.7z");
@@ -116,7 +217,7 @@ fn imports_7z_and_folder() {
     assert_eq!(from_7z.len(), 1);
     // Content at the archive root is named after the archive.
     assert_eq!(from_7z[0].id, ModId("cammy".into()));
-    assert_eq!(from_7z[0].files, from_folder[0].files);
+    assert_eq!(from_7z[0].options[0].files, from_folder[0].options[0].files);
 
     // Importing the same name again gets a distinct id.
     let again = library.import(&src).unwrap();
