@@ -6,14 +6,78 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-use ree_pak::{Compression, PakReader};
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use ree_pak::{Compression, PakReader, PathHash};
 
 use crate::deploy::DeployManifest;
+use crate::model::Mod;
 use crate::reframework::REFRAMEWORK_DLL;
 use crate::GameInstall;
 
-/// Builds the report. `manifest` is the current deploy manifest, if any.
-pub fn report(game: &GameInstall, manifest: Option<&DeployManifest>) -> String {
+/// The asset hashes of the game's own PAKs, to tell whether a mod's file
+/// replaces something the game has.
+#[derive(Debug, Default)]
+pub struct GameIndex {
+    hashes: HashSet<PathHash>,
+    /// PAKs that could not be read (e.g. encrypted tables), with the reason.
+    pub unreadable: Vec<(String, String)>,
+    /// PAKs that were read.
+    pub read: Vec<String>,
+}
+
+impl GameIndex {
+    /// Reads the entry tables of every `*.pak` in the game folder except
+    /// `skip` (the files this tool wrote).
+    pub fn load(game: &GameInstall, skip: &[PathBuf]) -> Self {
+        let mut index = Self::default();
+        let mut names: Vec<String> = fs::read_dir(&game.root)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
+            .filter(|n| !skip.iter().any(|s| s.as_os_str() == n.as_str()))
+            .collect();
+        names.sort();
+        for name in names {
+            let reader = File::open(game.root.join(&name))
+                .map_err(|e| e.to_string())
+                .and_then(|f| PakReader::new(BufReader::new(f)).map_err(|e| e.to_string()));
+            match reader {
+                Ok(reader) => {
+                    index.hashes.extend(reader.entries().iter().map(|e| e.hash));
+                    index.read.push(name);
+                }
+                Err(err) => index.unreadable.push((name, err)),
+            }
+        }
+        index
+    }
+
+    pub fn contains(&self, game_path: &str) -> bool {
+        self.hashes.contains(&PathHash::of(game_path))
+    }
+
+    /// The loose `natives/` files of `m` that no game PAK has. Such files are
+    /// never loaded unless something else refers to them, so they usually
+    /// mean the mod was made for another game version.
+    pub fn missing_files(&self, m: &Mod) -> Vec<String> {
+        m.options
+            .iter()
+            .flat_map(|o| &o.files)
+            .map(|f| f.0.as_str())
+            .filter(|f| f.starts_with("natives/") && !self.contains(f))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Builds the report. `manifest` is the current deploy manifest, if any, and
+/// `mods` the library, used to check the deployed mods' files against the
+/// game's own PAKs.
+pub fn report(game: &GameInstall, manifest: Option<&DeployManifest>, mods: &[Mod]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "RE:CAP Mod Manager {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "Game folder: {}", game.root.display());
@@ -74,8 +138,8 @@ pub fn report(game: &GameInstall, manifest: Option<&DeployManifest>) -> String {
             let _ = writeln!(out, "  none");
         }
         Some(m) => {
-            let mods: Vec<&str> = m.mods.iter().map(|id| id.0.as_str()).collect();
-            let _ = writeln!(out, "  mods: {}", mods.join(", "));
+            let mod_ids: Vec<&str> = m.mods.iter().map(|id| id.0.as_str()).collect();
+            let _ = writeln!(out, "  mods: {}", mod_ids.join(", "));
             let _ = writeln!(
                 out,
                 "  build id at deploy: {}",
@@ -87,9 +151,49 @@ pub fn report(game: &GameInstall, manifest: Option<&DeployManifest>) -> String {
                     let _ = writeln!(out, "    {}", describe_pak(&game.root.join(&file.path)));
                 }
             }
+
+            let ours: Vec<PathBuf> = m.created_files.iter().map(|f| f.path.clone()).collect();
+            let index = GameIndex::load(game, &ours);
+            let _ = writeln!(out, "\nDeployed files checked against the game's own PAKs:");
+            for (name, err) in &index.unreadable {
+                let _ = writeln!(out, "  could not read {name}: {err}");
+            }
+            if index.read.is_empty() {
+                let _ = writeln!(out, "  (no readable game PAK)");
+            } else {
+                for id in &m.mods {
+                    let Some(library_mod) = mods.iter().find(|x| &x.id == id) else {
+                        continue;
+                    };
+                    write_mod_check(&mut out, &index, library_mod);
+                }
+            }
         }
     }
     out
+}
+
+fn write_mod_check(out: &mut String, index: &GameIndex, m: &Mod) {
+    let loose = m
+        .options
+        .iter()
+        .flat_map(|o| &o.files)
+        .filter(|f| f.0.starts_with("natives/"))
+        .count();
+    let missing = index.missing_files(m);
+    let _ = writeln!(
+        out,
+        "  {}: {} of {} loose files exist in the game",
+        m.id.0,
+        loose - missing.len(),
+        loose
+    );
+    for path in missing.iter().take(25) {
+        let _ = writeln!(out, "    not in the game: {path}");
+    }
+    if missing.len() > 25 {
+        let _ = writeln!(out, "    ... and {} more", missing.len() - 25);
+    }
 }
 
 /// Version, feature flags and file count from a PAK's first 16 bytes,
@@ -174,7 +278,7 @@ mod tests {
                 size: 0,
             }],
         };
-        let text = report(&game, Some(&manifest));
+        let text = report(&game, Some(&manifest), &[]);
         assert!(
             text.contains("re_chunk_000.pak  16 bytes  [v4.2 flags 0x0008 files 16]"),
             "{text}"
@@ -185,5 +289,54 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("mods: faster-startup"));
+        // The fake base PAK has a bad table, so it is reported as unreadable.
+        assert!(text.contains("could not read re_chunk_000.pak"), "{text}");
+    }
+
+    #[test]
+    fn finds_mod_files_missing_from_the_game() {
+        use crate::model::{Category, ModFile, ModKind, ModOption, OptionRole};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let file = File::create(root.join("re_chunk_000.pak")).unwrap();
+        let mut writer = PakWriter::new(file, 2, WriteCompression::Store).unwrap();
+        writer
+            .add("natives/STM/streaming/part/title_start.mov.1", b"m")
+            .unwrap();
+        writer.add("natives/stm/gui/title.gui.1.x64", b"g").unwrap();
+        writer.finish().unwrap();
+        let game = GameInstall {
+            root,
+            app_id: crate::SF6_APP_ID,
+            version_hint: None,
+        };
+        let m = Mod {
+            id: ModId("fs".into()),
+            name: "fs".into(),
+            author: None,
+            version: None,
+            description: None,
+            category: Category::Ui,
+            source_archive: String::new(),
+            screenshot: None,
+            options: vec![ModOption {
+                id: "main".into(),
+                name: "fs".into(),
+                description: None,
+                role: OptionRole::Variant,
+                kind: ModKind::LooseFiles,
+                files: [
+                    "natives/stm/streaming/part/TITLE_START.mov.1",
+                    "natives/stm/gui/title.gui.1.x64",
+                    "natives/stm/gui/title.gui.2.x64",
+                ]
+                .iter()
+                .map(|f| ModFile((*f).into()))
+                .collect(),
+            }],
+        };
+        let index = GameIndex::load(&game, &[]);
+        assert_eq!(index.read, ["re_chunk_000.pak"]);
+        assert_eq!(index.missing_files(&m), ["natives/stm/gui/title.gui.2.x64"]);
     }
 }
