@@ -5,10 +5,14 @@
 
 pub mod config;
 pub mod game;
+pub mod library;
+pub mod model;
 pub mod steam;
 
 pub use config::Config;
 pub use game::{detect_game, detect_game_for_current_user, DetectError, GameInstall};
+pub use library::{ImportError, ModLibrary};
+pub use model::{Category, Mod, ModFile, ModId, ModKind};
 
 /// Steam app id of Street Fighter 6.
 pub const SF6_APP_ID: u32 = 1_364_780;

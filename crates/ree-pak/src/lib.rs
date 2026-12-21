@@ -1,14 +1,22 @@
 //! Reader and writer for RE Engine PAK archives.
 //!
 //! This crate is game-agnostic: it must not contain any Street Fighter 6
-//! specific logic. The format notes live in `docs/pak-format.md`.
+//! specific logic. The format is described in `docs/pak-format.md`.
 
-use thiserror::Error;
+mod entry;
+mod error;
+mod hash;
+mod header;
+pub mod patch;
+mod reader;
+mod writer;
 
-/// Errors produced while reading or writing PAK archives.
-#[derive(Debug, Error)]
-pub enum PakError {
-    /// An underlying I/O operation failed.
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
-}
+#[cfg(test)]
+mod test_util;
+
+pub use entry::{Compression, PakEntry, ENTRY_SIZE};
+pub use error::PakError;
+pub use hash::{murmur3_32, PathHash};
+pub use header::{FeatureFlags, PakHeader, MAGIC};
+pub use reader::PakReader;
+pub use writer::{PakWriter, WriteCompression};
