@@ -8,7 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+flate2 = "1"
 thiserror.workspace = true
+zstd = "0.13"
 
 [lints]
 workspace = true

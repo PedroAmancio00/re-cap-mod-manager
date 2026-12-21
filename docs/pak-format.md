@@ -139,7 +139,7 @@ SF6 does not read loose files on its own. Fluffy-style loose-file mods can there
 
 | In v1 | Out of v1 |
 |---|---|
-| Read v4.x header, plain entry table, trailers for flags `0x10`/`0x04`/`0x40` | Decrypting entry tables (`0x08`) |
+| Read v4.x header and plain entry table; flags `0x10`/`0x04`/`0x40` accepted (their trailers are not needed) | Decrypting entry tables (`0x08`) |
 | Extract entries: none / deflate / zstd | Chunk tables (`0x20`) |
 | Path → hash | Per-file resource decryption |
 | Write v4.0, no flags, stored or zstd payloads | v2.0 archives |
