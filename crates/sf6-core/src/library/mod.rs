@@ -545,7 +545,9 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), ImportError> {
 }
 
 /// Copies the screenshot named in `modinfo.ini` next to `mod.toml`.
-/// Missing or unsafe paths are ignored with a warning.
+/// The name is matched ignoring case, since packs made on Windows often
+/// differ in case from the real file (`skip.jpg` vs `Skip.jpg`). Missing or
+/// unsafe paths are ignored with a warning.
 fn copy_screenshot(
     root_dir: &Path,
     screenshot: Option<&str>,
@@ -554,22 +556,50 @@ fn copy_screenshot(
     let Some(name) = screenshot else {
         return Ok(None);
     };
-    let relative = Path::new(name);
+    let normalized = name.trim().replace('\\', "/");
+    let relative = Path::new(&normalized);
     let safe = relative
         .components()
         .all(|c| matches!(c, std::path::Component::Normal(_)));
-    let source = root_dir.join(relative);
-    if !safe || !source.is_file() {
+    let source = safe
+        .then(|| resolve_ignoring_case(root_dir, relative))
+        .flatten();
+    let Some(source) = source.filter(|p| p.is_file()) else {
         tracing::warn!(screenshot = name, "screenshot not found; ignoring");
         return Ok(None);
-    }
-    let ext = relative
+    };
+    let ext = source
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_else(|| "png".into());
     let file_name = format!("screenshot.{ext}");
     copy_file(&source, &mod_dir.join(&file_name))?;
     Ok(Some(file_name))
+}
+
+/// Finds `relative` under `root`, matching each component exactly if
+/// possible and otherwise ignoring ASCII case.
+fn resolve_ignoring_case(root: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let wanted = component.as_os_str();
+        let exact = current.join(wanted);
+        if exact.exists() {
+            current = exact;
+            continue;
+        }
+        let wanted = wanted.to_string_lossy();
+        current = fs::read_dir(&current)
+            .ok()?
+            .filter_map(Result::ok)
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&wanted)
+            })?
+            .path();
+    }
+    Some(current)
 }
 
 fn write_mod_file(mod_dir: &Path, entry: &Mod) -> Result<(), ImportError> {

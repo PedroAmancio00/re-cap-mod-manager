@@ -627,9 +627,20 @@ impl ModManagerApp {
                 ui.separator();
                 ui.weak(format!("Mod library: {}", self.library.root().display()));
                 ui.weak(format!("Config: {}", self.config_path.display()));
-                if ui.button("Save").clicked() {
-                    save = true;
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        save = true;
+                    }
+                    if ui
+                        .button("Copy diagnostics")
+                        .on_hover_text(
+                            "Copies a report of the game's PAK files and the last deploy, for bug reports",
+                        )
+                        .clicked()
+                    {
+                        self.copy_diagnostics(ctx);
+                    }
+                });
             });
         self.show_settings = open;
         if save {

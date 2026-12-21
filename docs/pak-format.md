@@ -147,7 +147,15 @@ SF6 does not read loose files on its own. Fluffy-style loose-file mods can there
 | Read v4.x header and plain entry table; flags `0x10`/`0x04`/`0x40` accepted (their trailers are not needed) | Decrypting entry tables (`0x08`) |
 | Extract entries: none / deflate / zstd | Chunk tables (`0x20`) |
 | Path → hash | Per-file resource decryption |
-| Write v4.0, no flags, stored or zstd payloads (`PakWriter`) | v2.0 archives |
+| Write v4.0, no flags, stored or zstd payloads (`PakWriter`); entry table sorted by hash | v2.0 archives |
+
+Deploys write **stored** (uncompressed) entries, like ree-pak-rs's writer [S1]. REE.Packer
+(Ekey's REE.PAK.Tool) compresses some entries, but never movies, Wwise banks or packages
+(magic `0x75B22630`, `REMV`, `BKHD`, `AKPK`, or `ftyp` at offset 4), because the game streams
+those straight from the PAK. It also sorts the entry table by the 64-bit hash
+(`upper << 32 | lower`), and so do we. An early build of this tool zstd-compressed every entry
+and wrote the table unsorted, and the game hung on a grey screen with a mod that replaces the
+title movies.
 
 Reading official game PAKs is not needed for v1. We only read **mod** PAKs, to merge them,
 and our own output. An encrypted or chunked PAK gives a clear "unsupported" error.
@@ -161,4 +169,4 @@ adapting small parts with attribution if needed. Tests use synthetic PAKs only.
 - [ ] Version/flags of current SF6 base and official patch PAKs.
 - [ ] Highest official `patch_NNN` at the time of testing; whether `sub_` PAKs exist.
 - [ ] Game loads an unencrypted v4.0 PAK with stored entries at `max + 1`.
-- [ ] Same with zstd-compressed entries.
+- [ ] A mod that replaces `.mov` files (e.g. a faster start-up mod) gets past the title screen.

@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod deploy;
+pub mod diagnostics;
 pub mod game;
 pub mod library;
 pub mod model;

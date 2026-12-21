@@ -149,6 +149,18 @@ fn deploys_merged_pak_and_scripts() {
     );
     assert_eq!(conflict.winner(), &ModId("pak".into()));
 
+    // Like community patch PAKs: stored entries, table sorted by hash.
+    let pak = File::open(fx.root().join(PATCH_3)).unwrap();
+    let reader = PakReader::new(BufReader::new(pak)).unwrap();
+    assert!(reader
+        .entries()
+        .iter()
+        .all(|e| matches!(e.compression(), Ok(ree_pak::Compression::None))));
+    assert!(reader
+        .entries()
+        .windows(2)
+        .all(|w| w[0].hash.as_u64() < w[1].hash.as_u64()));
+
     let manifest = fx.deployer().manifest().unwrap().unwrap();
     assert_eq!(manifest.created_files.len(), 2);
     assert_eq!(manifest.game_build_id.as_deref(), Some("100"));

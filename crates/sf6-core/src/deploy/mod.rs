@@ -337,8 +337,11 @@ fn record(root: &Path, relative: &Path) -> Result<DeployedFile, DeployError> {
 
 fn write_pak(plan: &DeployPlan, out: &mut File) -> Result<(), DeployError> {
     let count = u32::try_from(plan.pak_entries.len()).expect("entry count fits in u32");
+    // Entries are stored uncompressed, as community patch PAK writers do.
+    // Compressed streamed media (such as the title movies) made the game hang
+    // on a grey screen.
     let mut writer =
-        PakWriter::new(out, count, WriteCompression::Zstd).map_err(DeployError::PakWrite)?;
+        PakWriter::new(out, count, WriteCompression::Store).map_err(DeployError::PakWrite)?;
     let mut readers: HashMap<PathBuf, PakReader<BufReader<File>>> = HashMap::new();
 
     for planned in &plan.pak_entries {
