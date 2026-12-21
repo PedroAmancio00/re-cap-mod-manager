@@ -5,7 +5,7 @@ use egui_dnd::dnd;
 use sf6_core::reframework::{LaunchOptionsStatus, RECOMMENDED_LAUNCH_OPTIONS, REFRAMEWORK_DLL};
 use sf6_core::{Category, Mod, ModId, ModKind, Theme};
 
-use crate::app::{CategoryFilter, LogLevel, ModManagerApp};
+use crate::app::{CategoryFilter, LogLevel, ModManagerApp, ProfileDialog};
 use crate::worker::PickTarget;
 
 const WARN: Color32 = Color32::from_rgb(230, 170, 40);
@@ -37,6 +37,64 @@ impl ModManagerApp {
         self.settings_window(&ctx);
         self.reframework_window(&ctx);
         self.remove_dialog(&ctx);
+        self.profile_dialog_window(&ctx);
+    }
+
+    fn profile_dialog_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.profile_dialog.clone() else {
+            return;
+        };
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("profile_dialog")).show(ctx, |ui| {
+            let (title, action) = match &dialog {
+                ProfileDialog::New(_) => ("New profile", "Create"),
+                ProfileDialog::Duplicate(_) => ("Duplicate profile", "Duplicate"),
+                ProfileDialog::Rename(_) => ("Rename profile", "Rename"),
+                ProfileDialog::Delete => ("Delete profile?", "Delete"),
+            };
+            ui.heading(title);
+            match &mut dialog {
+                ProfileDialog::New(name)
+                | ProfileDialog::Duplicate(name)
+                | ProfileDialog::Rename(name) => {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(name)
+                            .hint_text("Profile name")
+                            .desired_width(260.0),
+                    );
+                    response.request_focus();
+                    // The field keeps focus, so Enter is read directly.
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        decision = Some(true);
+                    }
+                }
+                ProfileDialog::Delete => {
+                    ui.label(format!(
+                        "\"{}\" will be deleted. Mods stay in the library.",
+                        self.profile.name
+                    ));
+                }
+            }
+            if self.deployed && !matches!(dialog, ProfileDialog::Rename(_)) {
+                ui.weak("Mods are deployed: switching profile redeploys automatically.");
+            }
+            ui.horizontal(|ui| {
+                if ui.button(action).clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
+            });
+        });
+        match decision {
+            Some(true) => {
+                self.profile_dialog = None;
+                self.apply_profile_dialog(ctx, dialog);
+            }
+            Some(false) => self.profile_dialog = None,
+            None => self.profile_dialog = Some(dialog),
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -44,11 +102,44 @@ impl ModManagerApp {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Profile:");
-                egui::ComboBox::from_id_salt("profile")
-                    .selected_text(&self.profile.name)
-                    .show_ui(ui, |ui| {
-                        ui.label(&self.profile.name);
-                    });
+                let mut chosen = None;
+                ui.add_enabled_ui(!self.busy(), |ui| {
+                    egui::ComboBox::from_id_salt("profile")
+                        .selected_text(&self.profile.name)
+                        .show_ui(ui, |ui| {
+                            for name in &self.profile_names {
+                                let selected = *name == self.profile.name;
+                                if ui.selectable_label(selected, name).clicked() && !selected {
+                                    chosen = Some(name.clone());
+                                }
+                            }
+                        });
+                    ui.menu_button("⋯", |ui| {
+                        if ui.button("New profile…").clicked() {
+                            self.profile_dialog = Some(ProfileDialog::New(String::new()));
+                        }
+                        if ui.button("Duplicate…").clicked() {
+                            let name = format!("{} copy", self.profile.name);
+                            self.profile_dialog = Some(ProfileDialog::Duplicate(name));
+                        }
+                        if ui.button("Rename…").clicked() {
+                            let name = self.profile.name.clone();
+                            self.profile_dialog = Some(ProfileDialog::Rename(name));
+                        }
+                        let can_delete = self.profile_names.len() > 1;
+                        if ui
+                            .add_enabled(can_delete, egui::Button::new("Delete…"))
+                            .clicked()
+                        {
+                            self.profile_dialog = Some(ProfileDialog::Delete);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Manage profiles");
+                });
+                if let Some(name) = chosen {
+                    self.switch_profile(ctx, &name);
+                }
                 ui.separator();
 
                 let idle = !self.busy();

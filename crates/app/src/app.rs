@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use eframe::egui;
 use sf6_core::deploy::{default_manifest_path, plan_deploy, ConflictTarget, Deployer, GameUpdate};
-use sf6_core::profile::{default_profiles_dir, profile_file_name, DEFAULT_PROFILE};
+use sf6_core::profile::{default_profiles_dir, DEFAULT_PROFILE};
 use sf6_core::reframework::{reframework_status, steam_roots_for, ReframeworkStatus};
-use sf6_core::{Category, Config, GameInstall, Mod, ModId, ModLibrary, Profile, Theme};
+use sf6_core::{
+    Category, Config, GameInstall, Mod, ModId, ModLibrary, Profile, ProfileStore, Theme,
+};
 
 use crate::worker::{Outcome, PickTarget, Task};
 
@@ -30,6 +32,15 @@ pub enum LogLevel {
 pub struct LogLine {
     pub level: LogLevel,
     pub text: String,
+}
+
+/// A pending profile operation and the name typed for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileDialog {
+    New(String),
+    Rename(String),
+    Duplicate(String),
+    Delete,
 }
 
 /// Editable copy of the settings shown in the settings window.
@@ -62,7 +73,9 @@ pub struct ModManagerApp {
     pub library: ModLibrary,
     pub manifest_path: PathBuf,
     pub profile: Profile,
-    pub profile_path: PathBuf,
+    pub profiles: ProfileStore,
+    pub profile_names: Vec<String>,
+    pub profile_dialog: Option<ProfileDialog>,
     pub mods: Vec<Mod>,
     /// For each mod in a conflict, the other mods involved.
     pub conflicts: HashMap<ModId, BTreeSet<ModId>>,
@@ -91,9 +104,7 @@ impl ModManagerApp {
         });
         let library = ModLibrary::new(ModLibrary::default_root().context("locating mod library")?);
         let manifest_path = default_manifest_path().context("locating deploy manifest")?;
-        let profile_path = default_profiles_dir()
-            .context("locating profiles")?
-            .join(profile_file_name(DEFAULT_PROFILE));
+        let profiles = ProfileStore::new(default_profiles_dir().context("locating profiles")?);
 
         let mut app = Self {
             settings: SettingsDraft::from_config(&config),
@@ -103,7 +114,9 @@ impl ModManagerApp {
             library,
             manifest_path,
             profile: Profile::new(DEFAULT_PROFILE),
-            profile_path,
+            profiles,
+            profile_names: Vec::new(),
+            profile_dialog: None,
             mods: Vec::new(),
             conflicts: HashMap::new(),
             conflict_lines: Vec::new(),
@@ -120,10 +133,7 @@ impl ModManagerApp {
             confirm_remove: None,
         };
         app.apply_theme(ctx);
-        match Profile::load_or_new(&app.profile_path, DEFAULT_PROFILE) {
-            Ok(profile) => app.profile = profile,
-            Err(err) => app.error(format!("Could not load profile: {err}")),
-        }
+        app.load_active_profile();
         app.detect_game();
         app.reload_mods();
         Ok(app)
@@ -268,8 +278,118 @@ impl ModManagerApp {
     }
 
     pub fn save_profile(&mut self) {
-        if let Err(err) = self.profile.save(&self.profile_path) {
+        if let Err(err) = self.profiles.save(&self.profile) {
             self.error(format!("Could not save profile: {err}"));
+        }
+    }
+
+    fn refresh_profile_names(&mut self) {
+        match self.profiles.list() {
+            Ok(list) => self.profile_names = list.into_iter().map(|p| p.name).collect(),
+            Err(err) => self.error(format!("Could not list profiles: {err}")),
+        }
+    }
+
+    /// Loads the profile named in the config, falling back to the first one.
+    fn load_active_profile(&mut self) {
+        self.refresh_profile_names();
+        let wanted = self
+            .config
+            .active_profile
+            .clone()
+            .filter(|name| self.profile_names.contains(name))
+            .or_else(|| self.profile_names.first().cloned())
+            .unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
+        match self.profiles.load(&wanted) {
+            Ok(profile) => self.profile = profile,
+            Err(err) => self.error(format!("Could not load profile {wanted}: {err}")),
+        }
+    }
+
+    fn remember_active_profile(&mut self) {
+        self.config.active_profile = Some(self.profile.name.clone());
+        if let Err(err) = self.config.save(&self.config_path) {
+            self.error(format!("Could not save settings: {err}"));
+        }
+    }
+
+    /// Switches profile; if mods are deployed, redeploys with the new set.
+    pub fn switch_profile(&mut self, ctx: &egui::Context, name: &str) {
+        if name == self.profile.name || self.busy() {
+            return;
+        }
+        self.save_profile();
+        self.activate_profile(ctx, name);
+    }
+
+    /// Loads `name` without saving the current profile first.
+    fn activate_profile(&mut self, ctx: &egui::Context, name: &str) {
+        let profile = match self.profiles.load(name) {
+            Ok(profile) => profile,
+            Err(err) => {
+                self.error(format!("Could not load profile {name}: {err}"));
+                return;
+            }
+        };
+        self.profile = profile;
+        if self.profile.sync(&self.mods) {
+            self.save_profile();
+        }
+        self.remember_active_profile();
+        self.refresh_conflicts();
+        self.info(format!("Switched to profile \"{name}\""));
+
+        if self.deployed && self.game.is_ok() {
+            if self.profile.enabled_mods(&self.mods).is_empty() {
+                self.start_restore(ctx);
+            } else {
+                self.start_deploy(ctx);
+            }
+        }
+    }
+
+    /// Runs the confirmed profile dialog.
+    pub fn apply_profile_dialog(&mut self, ctx: &egui::Context, dialog: ProfileDialog) {
+        let current = self.profile.name.clone();
+        let result = match &dialog {
+            ProfileDialog::New(name) => self.profiles.create(name).map(|p| Some(p.name)),
+            ProfileDialog::Duplicate(name) => {
+                self.save_profile();
+                self.profiles
+                    .duplicate(&current, name)
+                    .map(|p| Some(p.name))
+            }
+            ProfileDialog::Rename(name) => {
+                self.save_profile();
+                self.profiles.rename(&current, name).map(|p| {
+                    self.profile.name = p.name;
+                    None
+                })
+            }
+            ProfileDialog::Delete => self.profiles.delete(&current).map(|()| None),
+        };
+        match result {
+            Ok(switch_to) => {
+                self.refresh_profile_names();
+                match dialog {
+                    ProfileDialog::Rename(_) => {
+                        self.remember_active_profile();
+                        self.info(format!("Renamed profile to \"{}\"", self.profile.name));
+                    }
+                    ProfileDialog::Delete => {
+                        self.info(format!("Deleted profile \"{current}\""));
+                        // The current profile is gone, so it must not be saved again.
+                        let first = self.profile_names.first().cloned().unwrap_or_default();
+                        self.activate_profile(ctx, &first);
+                    }
+                    _ => {
+                        if let Some(name) = switch_to {
+                            self.switch_profile(ctx, &name);
+                        }
+                    }
+                }
+            }
+            Err(err) => self.error(format!("Profile action failed: {err}")),
         }
     }
 
