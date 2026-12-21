@@ -12,9 +12,12 @@ directories = "6"
 keyvalues-parser = "0.2"
 ree-pak.workspace = true
 serde = { version = "1", features = ["derive"] }
+sevenz-rust2 = "0.29"
+tempfile = "3"
 thiserror.workspace = true
 toml = "1"
 tracing.workspace = true
+zip = "9"
 
 [lints]
 workspace = true
