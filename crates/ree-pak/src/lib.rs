@@ -7,7 +7,9 @@ mod entry;
 mod error;
 mod hash;
 mod header;
+pub mod patch;
 mod reader;
+mod writer;
 
 #[cfg(test)]
 mod test_util;
@@ -17,3 +19,4 @@ pub use error::PakError;
 pub use hash::{murmur3_32, PathHash};
 pub use header::{FeatureFlags, PakHeader, MAGIC};
 pub use reader::PakReader;
+pub use writer::{PakWriter, WriteCompression};

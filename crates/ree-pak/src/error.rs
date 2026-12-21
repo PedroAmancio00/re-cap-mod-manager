@@ -26,6 +26,12 @@ pub enum PakError {
     /// An entry is encrypted with per-file resource encryption.
     #[error("entry {0} is encrypted, which is not supported")]
     EncryptedEntry(PathHash),
+    /// The same path hash was added twice to a writer.
+    #[error("duplicate entry {0}")]
+    DuplicateEntry(PathHash),
+    /// The number of entries written differs from the number announced.
+    #[error("expected {expected} entries, got {actual}")]
+    EntryCountMismatch { expected: u32, actual: u32 },
     /// Decompressed data does not have the size recorded in the entry.
     #[error("entry {hash} decompressed to {actual} bytes, expected {expected}")]
     SizeMismatch {
