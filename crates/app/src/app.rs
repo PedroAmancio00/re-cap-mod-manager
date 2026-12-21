@@ -403,6 +403,17 @@ impl ModManagerApp {
         self.refresh_conflicts();
     }
 
+    /// Turns one option of a mod on or off. Turning a variant on turns off
+    /// the variants it replaces.
+    pub fn set_option(&mut self, id: &ModId, option: &str, on: bool) {
+        let Some(m) = self.mods.iter().find(|m| &m.id == id).cloned() else {
+            return;
+        };
+        self.profile.set_option(&m, option, on);
+        self.save_profile();
+        self.refresh_conflicts();
+    }
+
     /// Applies a new load order given as mod ids.
     pub fn reorder(&mut self, order: &[ModId]) {
         let mut entries = Vec::with_capacity(self.profile.entries.len());
@@ -592,7 +603,15 @@ impl ModManagerApp {
                     match result {
                         Ok(mods) => {
                             for m in mods {
-                                self.info(format!("Imported {} from {source}", m.name));
+                                if m.has_options() {
+                                    self.info(format!(
+                                        "Imported {} ({} options) from {source}",
+                                        m.name,
+                                        m.options.len()
+                                    ));
+                                } else {
+                                    self.info(format!("Imported {} from {source}", m.name));
+                                }
                             }
                         }
                         Err(err) => self.error(format!("Could not import {source}: {err}")),
