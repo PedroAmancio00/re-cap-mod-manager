@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Color32, RichText};
 use egui_dnd::dnd;
+use sf6_core::reframework::install::Channel;
 use sf6_core::reframework::{LaunchOptionsStatus, RECOMMENDED_LAUNCH_OPTIONS, REFRAMEWORK_DLL};
 use sf6_core::{Category, Mod, ModId, ModKind, ModOption, OptionRole, Theme};
 
@@ -229,6 +230,13 @@ impl ModManagerApp {
                     if let Some(task) = &self.task {
                         ui.spinner();
                         ui.label(format!("{}…", task.label));
+                        if let Some(fraction) = task.fraction() {
+                            ui.add(
+                                egui::ProgressBar::new(fraction)
+                                    .desired_width(160.0)
+                                    .show_percentage(),
+                            );
+                        }
                     } else {
                         ui.label("Log");
                     }
@@ -678,11 +686,88 @@ impl ModManagerApp {
                     ui.weak("This tool never edits Steam's settings itself.");
                 }
                 ui.separator();
+                self.reframework_install_ui(ui);
+                ui.separator();
                 if ui.button("Check again").clicked() {
                     self.refresh_reframework();
                 }
             });
         self.show_reframework = open;
+    }
+
+    /// Download, update and uninstall controls of the REFramework window.
+    fn reframework_install_ui(&mut self, ui: &mut egui::Ui) {
+        let idle = !self.busy();
+        ui.strong("Install from GitHub");
+        match &self.reframework_record {
+            Some(record) => {
+                ui.label(format!(
+                    "Installed by this tool: {} build {} ({}).",
+                    record.channel.label(),
+                    record.tag,
+                    record.asset_name
+                ));
+            }
+            None => {
+                ui.weak("Downloads the official build and copies only dinput8.dll into the game folder.");
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Channel:");
+            ui.add_enabled_ui(idle, |ui| {
+                for channel in Channel::ALL {
+                    ui.selectable_value(&mut self.reframework_channel, channel, channel.label());
+                }
+            });
+        });
+        let channel = self.reframework_channel;
+        ui.hyperlink_to(
+            format!("github.com/{}", channel.repository()),
+            channel.releases_url(),
+        );
+        if channel == Channel::Stable {
+            ui.weak(
+                "Stable releases can lag behind game updates. Use Nightly if the game crashes.",
+            );
+        }
+        ui.horizontal(|ui| {
+            let label = if self.reframework_record.is_some() {
+                "Update to latest"
+            } else {
+                "Download and install"
+            };
+            if ui
+                .add_enabled(idle, egui::Button::new(label))
+                .on_hover_text(
+                    "Fetches the latest release from GitHub, checks its SHA-256 and installs dinput8.dll",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_reframework_install(&ctx);
+            }
+            if self.reframework_record.is_some()
+                && ui
+                    .add_enabled(idle, egui::Button::new("Uninstall"))
+                    .on_hover_text("Removes the dinput8.dll this tool installed")
+                    .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_reframework_uninstall(&ctx);
+            }
+        });
+        if let Some(task) = &self.task {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("{}…", task.label));
+                if let Some(fraction) = task.fraction() {
+                    ui.add(egui::ProgressBar::new(fraction).show_percentage());
+                }
+            });
+        }
+        ui.weak(
+            "Nothing is downloaded until you press the button. Restore vanilla also removes it.",
+        );
     }
 }
 
