@@ -16,7 +16,7 @@ pub use config::{Config, Theme};
 pub use deploy::{DeployError, Deployer};
 pub use game::{detect_game, detect_game_for_current_user, DetectError, GameInstall};
 pub use library::{ImportError, ModLibrary};
-pub use model::{Category, Mod, ModFile, ModId, ModKind};
+pub use model::{Category, Mod, ModFile, ModId, ModKind, ModOption, OptionRole};
 pub use profile::{Profile, ProfileEntry, ProfileStore};
 
 /// Steam app id of Street Fighter 6.
