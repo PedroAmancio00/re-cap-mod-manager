@@ -20,6 +20,8 @@ pub struct Config {
     pub steam_root: Option<PathBuf>,
     /// GUI color theme.
     pub theme: Theme,
+    /// Name of the profile selected in the GUI.
+    pub active_profile: Option<String>,
 }
 
 /// GUI color theme.
@@ -111,6 +113,7 @@ mod tests {
             game_path: Some("/games/Street Fighter 6".into()),
             steam_root: None,
             theme: Theme::Dark,
+            active_profile: Some("Online safe".into()),
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);

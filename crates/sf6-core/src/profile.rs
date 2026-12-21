@@ -39,6 +39,14 @@ pub enum ProfileError {
     },
     #[error("invalid profile {path}: {message}")]
     Parse { path: PathBuf, message: String },
+    #[error("profile names cannot be empty")]
+    EmptyName,
+    #[error("a profile named \"{0}\" already exists")]
+    AlreadyExists(String),
+    #[error("no profile named \"{0}\"")]
+    NotFound(String),
+    #[error("the last profile cannot be deleted")]
+    LastProfile,
 }
 
 /// Default directory: `$XDG_DATA_HOME/sf6-mod-manager/profiles`.
@@ -137,6 +145,141 @@ impl Profile {
     }
 }
 
+/// The profiles saved in a directory, one TOML file each.
+#[derive(Debug, Clone)]
+pub struct ProfileStore {
+    dir: PathBuf,
+}
+
+impl ProfileStore {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn path_for(&self, name: &str) -> PathBuf {
+        self.dir.join(profile_file_name(name))
+    }
+
+    /// All profiles, sorted by name. Creates the default profile if none exist.
+    pub fn list(&self) -> Result<Vec<Profile>, ProfileError> {
+        let mut profiles = Vec::new();
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => {
+                entries
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|source| ProfileError::Io {
+                        path: self.dir.clone(),
+                        source,
+                    })?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(source) => {
+                return Err(ProfileError::Io {
+                    path: self.dir.clone(),
+                    source,
+                })
+            }
+        };
+        for entry in entries {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "toml") {
+                match Profile::load_or_new(&path, "") {
+                    Ok(profile) if !profile.name.trim().is_empty() => profiles.push(profile),
+                    Ok(_) => tracing::warn!(path = %path.display(), "skipping unnamed profile"),
+                    Err(err) => tracing::warn!(%err, "skipping unreadable profile"),
+                }
+            }
+        }
+        if profiles.is_empty() {
+            let profile = Profile::new(DEFAULT_PROFILE);
+            profile.save(&self.path_for(&profile.name))?;
+            profiles.push(profile);
+        }
+        profiles.sort_by_key(|p| p.name.to_lowercase());
+        Ok(profiles)
+    }
+
+    /// Loads a profile by name.
+    pub fn load(&self, name: &str) -> Result<Profile, ProfileError> {
+        let path = self.path_for(name);
+        if !path.is_file() {
+            return Err(ProfileError::NotFound(name.to_owned()));
+        }
+        Profile::load_or_new(&path, name)
+    }
+
+    /// Saves a profile under its own name.
+    pub fn save(&self, profile: &Profile) -> Result<(), ProfileError> {
+        profile.save(&self.path_for(&profile.name))
+    }
+
+    fn check_new_name(&self, name: &str) -> Result<String, ProfileError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ProfileError::EmptyName);
+        }
+        if self.path_for(name).exists() {
+            return Err(ProfileError::AlreadyExists(name.to_owned()));
+        }
+        Ok(name.to_owned())
+    }
+
+    /// Creates an empty profile; mods are added by [`Profile::sync`].
+    pub fn create(&self, name: &str) -> Result<Profile, ProfileError> {
+        let profile = Profile::new(self.check_new_name(name)?);
+        self.save(&profile)?;
+        Ok(profile)
+    }
+
+    /// Copies `source` under a new name.
+    pub fn duplicate(&self, source: &str, new_name: &str) -> Result<Profile, ProfileError> {
+        let mut profile = self.load(source)?;
+        profile.name = self.check_new_name(new_name)?;
+        self.save(&profile)?;
+        Ok(profile)
+    }
+
+    /// Renames a profile, keeping its entries.
+    pub fn rename(&self, old: &str, new_name: &str) -> Result<Profile, ProfileError> {
+        let mut profile = self.load(old)?;
+        let new_name = new_name.trim();
+        let same_file = profile_file_name(old) == profile_file_name(new_name);
+        profile.name = if same_file {
+            if new_name.is_empty() {
+                return Err(ProfileError::EmptyName);
+            }
+            new_name.to_owned()
+        } else {
+            self.check_new_name(new_name)?
+        };
+        self.save(&profile)?;
+        if !same_file {
+            let old_path = self.path_for(old);
+            std::fs::remove_file(&old_path).map_err(|source| ProfileError::Io {
+                path: old_path,
+                source,
+            })?;
+        }
+        Ok(profile)
+    }
+
+    /// Deletes a profile; the last remaining one cannot be deleted.
+    pub fn delete(&self, name: &str) -> Result<(), ProfileError> {
+        if self.list()?.len() <= 1 {
+            return Err(ProfileError::LastProfile);
+        }
+        let path = self.path_for(name);
+        if !path.is_file() {
+            return Err(ProfileError::NotFound(name.to_owned()));
+        }
+        std::fs::remove_file(&path).map_err(|source| ProfileError::Io { path, source })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +315,47 @@ mod tests {
         assert_eq!(ids, ["b", "c"]);
         assert!(profile.is_enabled(&ModId("b".into())));
         assert_eq!(profile.enabled_mods(&[m("c"), m("b")]), vec![m("b")]);
+    }
+
+    #[test]
+    fn store_manages_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(dir.path().join("profiles"));
+        let names = |store: &ProfileStore| -> Vec<String> {
+            store.list().unwrap().into_iter().map(|p| p.name).collect()
+        };
+
+        assert_eq!(names(&store), [DEFAULT_PROFILE]);
+        assert!(matches!(
+            store.delete(DEFAULT_PROFILE),
+            Err(ProfileError::LastProfile)
+        ));
+
+        let mut online = store.create("Online safe").unwrap();
+        online.sync(&[m("a")]);
+        online.entries[0].enabled = true;
+        store.save(&online).unwrap();
+        assert!(matches!(
+            store.create(" online SAFE "),
+            Err(ProfileError::AlreadyExists(_))
+        ));
+        assert!(matches!(store.create("  "), Err(ProfileError::EmptyName)));
+
+        let copy = store.duplicate("Online safe", "Casual").unwrap();
+        assert_eq!(copy.entries, online.entries);
+
+        store.rename("Casual", "Fun").unwrap();
+        store.rename("Fun", "FUN").unwrap();
+        assert_eq!(names(&store), ["Default", "FUN", "Online safe"]);
+        assert_eq!(store.load("fun").unwrap().entries, online.entries);
+        assert!(matches!(
+            store.rename("FUN", "Default"),
+            Err(ProfileError::AlreadyExists(_))
+        ));
+
+        store.delete("FUN").unwrap();
+        assert!(matches!(store.load("FUN"), Err(ProfileError::NotFound(_))));
+        assert_eq!(names(&store), ["Default", "Online safe"]);
     }
 
     #[test]
