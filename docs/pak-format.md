@@ -128,6 +128,11 @@ Mod PAKs do not use it. The v1 reader reports such entries as unsupported.
    before anything else. An update may have reused our number, so the user must undeploy
    and redeploy.
 5. Undeploy deletes only the file named in the manifest, and only if its hash still matches.
+6. A patch PAK after a gap (e.g. `001, 002, 004`) is never loaded by the game. Report such
+   files to the user; do not fill the gap blindly, because that would also activate the
+   stray PAK after it.
+
+Implemented in `ree_pak::patch` (`PatchScan`, `patch_file_name`).
 
 ## Loose-file mods (`natives/...` folders)
 
@@ -142,7 +147,7 @@ SF6 does not read loose files on its own. Fluffy-style loose-file mods can there
 | Read v4.x header and plain entry table; flags `0x10`/`0x04`/`0x40` accepted (their trailers are not needed) | Decrypting entry tables (`0x08`) |
 | Extract entries: none / deflate / zstd | Chunk tables (`0x20`) |
 | Path → hash | Per-file resource decryption |
-| Write v4.0, no flags, stored or zstd payloads | v2.0 archives |
+| Write v4.0, no flags, stored or zstd payloads (`PakWriter`) | v2.0 archives |
 
 Reading official game PAKs is not needed for v1. We only read **mod** PAKs, to merge them,
 and our own output. An encrypted or chunked PAK gives a clear "unsupported" error.
