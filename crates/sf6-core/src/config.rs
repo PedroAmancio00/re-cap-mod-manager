@@ -18,6 +18,18 @@ pub struct Config {
     pub game_path: Option<PathBuf>,
     /// Manual Steam root; replaces the built-in search locations when set.
     pub steam_root: Option<PathBuf>,
+    /// GUI color theme.
+    pub theme: Theme,
+}
+
+/// GUI color theme.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
 }
 
 /// Errors produced while loading or saving the configuration.
@@ -98,6 +110,7 @@ mod tests {
         let config = Config {
             game_path: Some("/games/Street Fighter 6".into()),
             steam_root: None,
+            theme: Theme::Dark,
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
