@@ -11,6 +11,7 @@ use sf6_core::deploy::{
 use sf6_core::profile::{default_profiles_dir, DEFAULT_PROFILE};
 use sf6_core::reframework::install::{self as ref_install, Channel, InstallRecord, Installer};
 use sf6_core::reframework::{reframework_status, steam_roots_for, ReframeworkStatus};
+use sf6_core::running::{RunningCheck, RunningGame};
 use sf6_core::{
     Category, Config, GameInstall, Mod, ModId, ModLibrary, Profile, ProfileStore, Theme,
 };
@@ -92,6 +93,10 @@ pub struct ModManagerApp {
     pub game_update: Option<GameUpdate>,
     pub deployed: bool,
     pub reframework: Option<ReframeworkStatus>,
+    /// Set while Street Fighter 6 is running; game files are then left alone.
+    pub game_running: Option<RunningGame>,
+    running_check: Option<RunningCheck>,
+    last_running_check: Option<std::time::Instant>,
     /// REFramework as installed by this tool, if it was.
     pub reframework_record: Option<InstallRecord>,
     pub reframework_channel: Channel,
@@ -134,6 +139,9 @@ impl ModManagerApp {
             game_update: None,
             deployed: false,
             reframework: None,
+            game_running: None,
+            running_check: directories::BaseDirs::new().map(|d| RunningCheck::system(d.home_dir())),
+            last_running_check: None,
             reframework_record: None,
             reframework_channel: Channel::default(),
             show_settings: false,
@@ -266,6 +274,9 @@ impl ModManagerApp {
     /// Downloads the latest REFramework of the chosen channel from GitHub and
     /// installs it. This is the only place the app uses the network.
     pub fn start_reframework_install(&mut self, ctx: &egui::Context) {
+        if self.refuse_while_running("install REFramework") {
+            return;
+        }
         let Some(installer) = self.reframework_installer() else {
             return;
         };
@@ -295,6 +306,9 @@ impl ModManagerApp {
     }
 
     pub fn start_reframework_uninstall(&mut self, ctx: &egui::Context) {
+        if self.refuse_while_running("remove REFramework") {
+            return;
+        }
         let Some(installer) = self.reframework_installer() else {
             return;
         };
@@ -443,7 +457,8 @@ impl ModManagerApp {
 
     /// Switches profile; if mods are deployed, redeploys with the new set.
     pub fn switch_profile(&mut self, ctx: &egui::Context, name: &str) {
-        if name == self.profile.name || self.busy() {
+        if name == self.profile.name || self.busy() || self.refuse_while_running("switch profiles")
+        {
             return;
         }
         self.save_profile();
@@ -478,6 +493,12 @@ impl ModManagerApp {
 
     /// Runs the confirmed profile dialog.
     pub fn apply_profile_dialog(&mut self, ctx: &egui::Context, dialog: ProfileDialog) {
+        // Everything but a rename switches profile, which may redeploy.
+        if !matches!(dialog, ProfileDialog::Rename(_))
+            && self.refuse_while_running("change profiles")
+        {
+            return;
+        }
         let current = self.profile.name.clone();
         let result = match &dialog {
             ProfileDialog::New(name) => self.profiles.create(name).map(|p| Some(p.name)),
@@ -570,7 +591,45 @@ impl ModManagerApp {
         self.task.is_some()
     }
 
+    /// Whether actions that write to the game folder are allowed now.
+    pub fn can_change_game(&self) -> bool {
+        !self.busy() && self.game.is_ok() && self.game_running.is_none()
+    }
+
+    /// Re-checks every two seconds whether the game is running.
+    pub fn poll_game_running(&mut self, ctx: &egui::Context) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+        let due = self.last_running_check.is_none_or(|t| t.elapsed() >= EVERY);
+        if due {
+            self.last_running_check = Some(std::time::Instant::now());
+            let now = self.running_check.as_ref().and_then(RunningCheck::detect);
+            if now.is_some() != self.game_running.is_some() {
+                if now.is_some() {
+                    self.warn("Street Fighter 6 is running: deploy, restore and REFramework changes are paused");
+                } else {
+                    self.info("Street Fighter 6 closed");
+                }
+            }
+            self.game_running = now;
+        }
+        ctx.request_repaint_after(EVERY);
+    }
+
+    /// Logs and returns true when the game is running, so the caller stops.
+    fn refuse_while_running(&mut self, action: &str) -> bool {
+        if self.game_running.is_some() {
+            self.warn(format!(
+                "Close Street Fighter 6 first: cannot {action} while it is running"
+            ));
+            return true;
+        }
+        false
+    }
+
     pub fn start_deploy(&mut self, ctx: &egui::Context) {
+        if self.refuse_while_running("deploy") {
+            return;
+        }
         let Ok(game) = self.game.clone() else { return };
         let mods = self.profile.enabled_mods(&self.mods);
         let library = self.library.clone();
@@ -585,7 +644,60 @@ impl ModManagerApp {
         }));
     }
 
+    /// Deploys one mod by itself (with its enabled options), to find out
+    /// whether it is the one that breaks the game. The profile is unchanged;
+    /// a normal Deploy puts the full set back.
+    pub fn start_deploy_only(&mut self, ctx: &egui::Context, id: &ModId) {
+        if self.refuse_while_running("deploy") {
+            return;
+        }
+        let Ok(game) = self.game.clone() else { return };
+        let Some(m) = self.mods.iter().find(|m| &m.id == id) else {
+            return;
+        };
+        let only = m.with_options(&self.profile.selected_options(m));
+        let library = self.library.clone();
+        let manifest = self.manifest_path.clone();
+        self.info(format!(
+            "Deploying only \"{}\" to test it. Press Deploy to go back to the full profile.",
+            only.name
+        ));
+        self.task = Some(Task::spawn(ctx, "Deploying", move || {
+            Outcome::Deployed(
+                Deployer::new(&game, &library, manifest)
+                    .deploy(&[only])
+                    .map_err(|e| e.to_string()),
+            )
+        }));
+    }
+
+    /// Warns about deployed mods that ship UI layout files, the usual cause
+    /// of a game that hangs after an update.
+    fn warn_about_ui_layouts(&mut self, deployed: &[ModId]) {
+        let risky: Vec<String> = self
+            .mods
+            .iter()
+            .filter(|m| deployed.contains(&m.id) && m.ui_layout_files() > 0)
+            .map(
+                |m| match sf6_core::library::nexus_upload_date(&m.source_archive) {
+                    Some(date) => format!("{} (uploaded {date})", m.name),
+                    None => m.name.clone(),
+                },
+            )
+            .collect();
+        if !risky.is_empty() {
+            self.warn(format!(
+                "These mods replace UI layout files, which often break after game updates: {}. \
+                 If the game hangs, use \"Deploy only this mod\" to test each one.",
+                risky.join(", ")
+            ));
+        }
+    }
+
     pub fn start_restore(&mut self, ctx: &egui::Context) {
+        if self.refuse_while_running("restore vanilla") {
+            return;
+        }
         let Ok(game) = self.game.clone() else { return };
         let library = self.library.clone();
         let manifest = self.manifest_path.clone();
@@ -702,6 +814,7 @@ impl ModManagerApp {
                         report.conflicts.len()
                     ));
                 }
+                self.warn_about_ui_layouts(&report.mods);
                 if !report.unreachable_patches.is_empty() {
                     self.warn(format!(
                         "Patch PAK number(s) {:?} come after a gap and are not loaded by the game",
@@ -777,6 +890,8 @@ impl ModManagerApp {
 impl eframe::App for ModManagerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_task();
+        let ctx = ui.ctx().clone();
+        self.poll_game_running(&ctx);
         self.draw(ui);
     }
 }

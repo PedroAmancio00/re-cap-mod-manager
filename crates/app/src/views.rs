@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, RichText};
 use egui_dnd::dnd;
 use sf6_core::reframework::install::Channel;
 use sf6_core::reframework::{LaunchOptionsStatus, RECOMMENDED_LAUNCH_OPTIONS, REFRAMEWORK_DLL};
+use sf6_core::running::RunningGame;
 use sf6_core::{Category, Mod, ModId, ModKind, ModOption, OptionRole, Theme};
 
 use crate::app::{CategoryFilter, LogLevel, ModManagerApp, ProfileDialog};
@@ -105,7 +106,7 @@ impl ModManagerApp {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Profile:");
                 let mut chosen = None;
-                ui.add_enabled_ui(!self.busy(), |ui| {
+                ui.add_enabled_ui(!self.busy() && self.game_running.is_none(), |ui| {
                     egui::ComboBox::from_id_salt("profile")
                         .selected_text(&self.profile.name)
                         .show_ui(ui, |ui| {
@@ -145,10 +146,10 @@ impl ModManagerApp {
                 ui.separator();
 
                 let idle = !self.busy();
-                let game_ok = self.game.is_ok();
+                let can_change = self.can_change_game();
                 if ui
                     .add_enabled(
-                        idle && game_ok,
+                        can_change,
                         egui::Button::new(RichText::new("Deploy").strong()),
                     )
                     .on_hover_text(
@@ -159,7 +160,7 @@ impl ModManagerApp {
                     self.start_deploy(ctx);
                 }
                 if ui
-                    .add_enabled(idle && game_ok, egui::Button::new("Restore vanilla"))
+                    .add_enabled(can_change, egui::Button::new("Restore vanilla"))
                     .on_hover_text("Remove everything this tool created in the game folder")
                     .clicked()
                 {
@@ -206,6 +207,19 @@ impl ModManagerApp {
                     ui.colored_label(ERROR, format!("Game not found: {err}"));
                 }
             });
+            if let Some(running) = &self.game_running {
+                let how = match running {
+                    RunningGame::Process(pid) => format!("process {pid}"),
+                    RunningGame::SteamRegistry(_) => "reported by Steam".to_owned(),
+                };
+                ui.colored_label(
+                    WARN,
+                    format!(
+                        "Street Fighter 6 is running ({how}). Deploy, Restore vanilla, \
+                         REFramework changes and profile switches are paused until it closes."
+                    ),
+                );
+            }
             if let Some(update) = &self.game_update {
                 ui.colored_label(
                     WARN,
@@ -478,6 +492,9 @@ impl ModManagerApp {
                     row(ui, "Type", kind_label(m.kind()).into());
                 }
                 row(ui, "Source", m.source_archive.clone());
+                if let Some(date) = sf6_core::library::nexus_upload_date(&m.source_archive) {
+                    row(ui, "Uploaded", date);
+                }
             });
 
             if let Some(screenshot) = &m.screenshot {
@@ -492,6 +509,18 @@ impl ModManagerApp {
             if let Some(description) = &m.description {
                 ui.add_space(6.0);
                 ui.label(description);
+            }
+            let layouts = m.ui_layout_files();
+            if layouts > 0 {
+                ui.add_space(6.0);
+                ui.colored_label(
+                    WARN,
+                    format!(
+                        "Replaces {layouts} UI layout file(s) (.gui). These often break after \
+                         game updates; if the game hangs on a black or grey screen, test \
+                         without this mod."
+                    ),
+                );
             }
             if let Some(others) = self.conflicts.get(&m.id) {
                 ui.add_space(6.0);
@@ -538,6 +567,20 @@ impl ModManagerApp {
                     });
             }
             ui.add_space(10.0);
+            if ui
+                .add_enabled(
+                    self.can_change_game(),
+                    egui::Button::new("Deploy only this mod"),
+                )
+                .on_hover_text(
+                    "Deploys this mod alone to test it, without changing the profile. \
+                     Press Deploy to go back to all enabled mods.",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_deploy_only(&ctx, &m.id);
+            }
             if ui
                 .add_enabled(!self.busy(), egui::Button::new("Remove from library…"))
                 .clicked()
@@ -708,7 +751,7 @@ impl ModManagerApp {
 
     /// Download, update and uninstall controls of the REFramework window.
     fn reframework_install_ui(&mut self, ui: &mut egui::Ui) {
-        let idle = !self.busy();
+        let idle = self.can_change_game();
         ui.strong("Install from GitHub");
         match &self.reframework_record {
             Some(record) => {

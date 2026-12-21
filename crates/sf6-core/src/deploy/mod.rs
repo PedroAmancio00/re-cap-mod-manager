@@ -25,7 +25,7 @@ pub use plan::{
 
 use crate::config::APP_DIR_NAME;
 use crate::library::{ImportError, ModLibrary};
-use crate::model::Mod;
+use crate::model::{Mod, ModId};
 use crate::GameInstall;
 
 const MANIFEST_FILE: &str = "deploy.json";
@@ -78,6 +78,8 @@ pub struct DeployReport {
     pub previous: Option<UndeployReport>,
     /// Patch numbers after a gap; the game does not load them.
     pub unreachable_patches: Vec<u32>,
+    /// The mods deployed, in load order.
+    pub mods: Vec<ModId>,
 }
 
 /// Outcome of an undeploy.
@@ -218,6 +220,7 @@ impl<'a> Deployer<'a> {
                     conflicts: plan.conflicts,
                     previous,
                     unreachable_patches: scan.unreachable,
+                    mods: mods.iter().map(|m| m.id.clone()).collect(),
                 })
             }
             Err(err) => {

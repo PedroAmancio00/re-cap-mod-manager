@@ -111,7 +111,7 @@ fn read_launch_options(steam_root: &Path) -> Vec<String> {
 }
 
 /// Follows `keys` (case-insensitive) through nested objects to a string.
-fn lookup(value: &Value<'_>, keys: &[&str]) -> Option<String> {
+pub(crate) fn lookup(value: &Value<'_>, keys: &[&str]) -> Option<String> {
     let Some((first, rest)) = keys.split_first() else {
         return value.get_str().map(str::to_owned);
     };

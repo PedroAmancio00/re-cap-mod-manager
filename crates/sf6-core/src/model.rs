@@ -197,6 +197,16 @@ impl Mod {
             .collect()
     }
 
+    /// UI layout files (`*.gui.*`) in any option. They describe screen
+    /// layouts and often stop working when the game is updated.
+    pub fn ui_layout_files(&self) -> usize {
+        self.options
+            .iter()
+            .flat_map(|o| &o.files)
+            .filter(|f| f.0.to_ascii_lowercase().contains(".gui."))
+            .count()
+    }
+
     /// A copy holding only the given options, in option order. Used to hand
     /// the deploy exactly what the profile enables.
     pub fn with_options(&self, ids: &[String]) -> Mod {
@@ -261,6 +271,16 @@ mod tests {
             ["blue", "hair", "coat"]
         );
         assert_eq!(m.toggle_option(&selection, "hair", false), ["red", "coat"]);
+    }
+
+    #[test]
+    fn counts_ui_layout_files() {
+        let mut m = sample();
+        assert_eq!(m.ui_layout_files(), 0);
+        m.options[0].files.push(ModFile(
+            "natives/stm/product/gui/gm/ui10000/title.gui.1.x64".into(),
+        ));
+        assert_eq!(m.ui_layout_files(), 1);
     }
 
     #[test]

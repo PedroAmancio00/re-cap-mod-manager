@@ -26,6 +26,9 @@ finish-args:
   # Flatpak Steam.
   - --filesystem=~/.var/app/com.valvesoftware.Steam/.local/share/Steam
   - --filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam
+  # Steam's registry.vdf, to tell whether the game is running (host processes
+  # are not visible inside the sandbox).
+  - --filesystem=~/.var/app/com.valvesoftware.Steam/.steam:ro
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
