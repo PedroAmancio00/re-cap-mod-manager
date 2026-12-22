@@ -27,11 +27,14 @@ appdir="$root/target/AppDir"
 rm -rf "$appdir"
 install -Dm755 "target/release/$BIN" "$appdir/usr/bin/$BIN"
 install -Dm644 "packaging/linux/$APP_ID.desktop" "$appdir/usr/share/applications/$APP_ID.desktop"
-install -Dm644 "packaging/linux/$APP_ID.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+for size in 64 128 256 512; do
+  icon="hicolor/${size}x${size}/apps/$APP_ID.png"
+  install -Dm644 "assets/icons/$icon" "$appdir/usr/share/icons/$icon"
+done
 install -Dm644 "packaging/linux/$APP_ID.metainfo.xml" "$appdir/usr/share/metainfo/$APP_ID.appdata.xml"
 cp "packaging/linux/$APP_ID.desktop" "$appdir/"
-cp "packaging/linux/$APP_ID.svg" "$appdir/"
-ln -s "$APP_ID.svg" "$appdir/.DirIcon"
+cp "assets/icons/hicolor/256x256/apps/$APP_ID.png" "$appdir/"
+ln -s "$APP_ID.png" "$appdir/.DirIcon"
 ln -s "usr/bin/$BIN" "$appdir/AppRun"
 
 mkdir -p dist

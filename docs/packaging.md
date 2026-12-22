@@ -8,8 +8,12 @@ Shared desktop integration files live in `packaging/linux/`:
 | File | Purpose |
 |---|---|
 | `io.github.pedroamancio00.ReCapModManager.desktop` | Desktop entry |
-| `io.github.pedroamancio00.ReCapModManager.svg` | Application icon (original art) |
 | `io.github.pedroamancio00.ReCapModManager.metainfo.xml` | AppStream metadata |
+
+The application icon is in `assets/icons/hicolor/<size>x<size>/apps/` as PNGs at
+64, 128, 256 and 512 px. Both packages install these files, the `.desktop` file
+finds them by application id, and the 256 px one is embedded in the binary as
+the window icon.
 
 When the version changes, update `Cargo.toml` and add a `<release>` entry to
 the metainfo file.
