@@ -6,6 +6,7 @@ use std::net::TcpListener;
 use std::sync::Arc;
 
 use super::*;
+use crate::games::{RE4, SF6};
 
 /// Serves fixed bodies by path on 127.0.0.1 until the test ends.
 fn serve(routes: HashMap<String, Vec<u8>>) -> String {
@@ -84,8 +85,8 @@ fn game(dir: &Path) -> GameInstall {
     let root = dir.join("game");
     fs::create_dir_all(&root).unwrap();
     GameInstall {
+        game: &SF6,
         root,
-        app_id: crate::SF6_APP_ID,
         version_hint: None,
     }
 }
@@ -122,7 +123,7 @@ fn downloads_verifies_and_extracts_from_github_api() {
     let base = serve(routes);
     let agent = local_agent();
 
-    let mut info = fetch_latest(&agent, &base, Channel::Nightly).unwrap();
+    let mut info = fetch_latest(&agent, &base, &SF6, Channel::Nightly).unwrap();
     assert_eq!(info.tag, "nightly-01474-19a0010");
     assert_eq!(info.asset_name, "REFramework.zip");
     assert_eq!(info.sha256.as_deref(), Some(sha256_hex(&archive).as_str()));
@@ -161,16 +162,18 @@ fn rejects_corrupt_downloads() {
 }
 
 #[test]
-fn picks_the_sf6_asset() {
+fn picks_the_asset_of_the_game() {
     let base = "http://x";
-    let json = release_json(base, &[("RE2.zip", b"a"), ("SF6.zip", b"b")], false);
-    let info = parse_release(Channel::Stable, &json).unwrap();
+    let json = release_json(base, &[("RE4.zip", b"a"), ("SF6.zip", b"b")], false);
+    let info = parse_release(&SF6, Channel::Stable, &json).unwrap();
     assert_eq!(info.asset_name, "SF6.zip");
     assert_eq!(info.sha256, None);
+    let info = parse_release(&RE4, Channel::Stable, &json).unwrap();
+    assert_eq!(info.asset_name, "RE4.zip");
 
     let json = release_json(base, &[("RE2.zip", b"a")], true);
     assert!(matches!(
-        parse_release(Channel::Stable, &json),
+        parse_release(&SF6, Channel::Stable, &json),
         Err(InstallError::NoAsset { .. })
     ));
     assert!(matches!(

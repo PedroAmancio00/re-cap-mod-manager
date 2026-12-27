@@ -5,7 +5,7 @@ use egui_dnd::dnd;
 use sf6_core::reframework::install::Channel;
 use sf6_core::reframework::{LaunchOptionsStatus, RECOMMENDED_LAUNCH_OPTIONS, REFRAMEWORK_DLL};
 use sf6_core::running::RunningGame;
-use sf6_core::{Category, Mod, ModId, ModKind, ModOption, OptionRole, Theme};
+use sf6_core::{Category, GameId, Mod, ModId, ModKind, ModOption, OptionRole, Theme};
 
 use crate::app::{CategoryFilter, LogLevel, ModManagerApp, ProfileDialog};
 use crate::worker::PickTarget;
@@ -104,6 +104,26 @@ impl ModManagerApp {
         egui::Panel::top("top_bar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                ui.label("Game:");
+                let mut chosen_game = None;
+                ui.add_enabled_ui(!self.busy(), |ui| {
+                    egui::ComboBox::from_id_salt("game")
+                        .selected_text(self.definition.name)
+                        .show_ui(ui, |ui| {
+                            for id in GameId::ALL {
+                                let selected = id == self.definition.id;
+                                let name = id.definition().name;
+                                if ui.selectable_label(selected, name).clicked() && !selected {
+                                    chosen_game = Some(id);
+                                }
+                            }
+                        });
+                });
+                if let Some(id) = chosen_game {
+                    self.switch_game(id);
+                }
+                ui.separator();
+
                 ui.label("Profile:");
                 let mut chosen = None;
                 ui.add_enabled_ui(!self.busy() && self.game_running.is_none(), |ui| {
@@ -193,7 +213,7 @@ impl ModManagerApp {
 
             ui.horizontal_wrapped(|ui| match &self.game {
                 Ok(game) => {
-                    ui.weak(format!("Game: {}", game.root.display()));
+                    ui.weak(format!("Folder: {}", game.root.display()));
                     if let Some(build) = &game.version_hint {
                         ui.weak(format!("(build {build})"));
                     }
@@ -215,8 +235,9 @@ impl ModManagerApp {
                 ui.colored_label(
                     WARN,
                     format!(
-                        "Street Fighter 6 is running ({how}). Deploy, Restore vanilla, \
-                         REFramework changes and profile switches are paused until it closes."
+                        "{} is running ({how}). Deploy, Restore vanilla, \
+                         REFramework changes and profile switches are paused until it closes.",
+                        self.definition.name
                     ),
                 );
             }
@@ -707,7 +728,7 @@ impl ModManagerApp {
             .show(ctx, |ui| {
                 ui.label("Leave paths empty to detect them automatically.");
                 egui::Grid::new("settings").num_columns(3).show(ui, |ui| {
-                    ui.label("Game folder");
+                    ui.label(format!("{} folder", self.definition.name));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.game_path)
                             .desired_width(320.0)
@@ -803,10 +824,11 @@ impl ModManagerApp {
                 }
                 if !matches!(status.launch_options, LaunchOptionsStatus::Configured(_)) {
                     ui.add_space(6.0);
-                    ui.label(
-                        "In Steam: right-click Street Fighter 6 → Properties → \
+                    ui.label(format!(
+                        "In Steam: right-click {} → Properties → \
                          Launch Options, then paste:",
-                    );
+                        self.definition.name
+                    ));
                     ui.horizontal(|ui| {
                         ui.monospace(RECOMMENDED_LAUNCH_OPTIONS);
                         if ui.button("Copy").clicked() {

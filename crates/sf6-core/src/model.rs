@@ -33,6 +33,7 @@ pub enum ModKind {
 #[serde(tag = "type", content = "name")]
 pub enum Category {
     Character(String),
+    Weapon,
     Stage,
     Ui,
     Audio,
@@ -43,6 +44,7 @@ impl fmt::Display for Category {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Category::Character(name) => f.write_str(name),
+            Category::Weapon => f.write_str("Weapon"),
             Category::Stage => f.write_str("Stage"),
             Category::Ui => f.write_str("UI"),
             Category::Audio => f.write_str("Audio"),

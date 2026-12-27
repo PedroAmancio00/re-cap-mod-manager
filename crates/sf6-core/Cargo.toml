@@ -1,6 +1,6 @@
 [package]
 name = "sf6-core"
-description = "Game detection, mod library, deployment and profiles for Street Fighter 6"
+description = "Game detection, mod library, deployment and profiles for the supported RE Engine games"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

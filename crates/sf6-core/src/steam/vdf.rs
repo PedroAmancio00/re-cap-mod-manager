@@ -137,7 +137,7 @@ mod tests {
         );
         assert_eq!(folders[0].app_ids, vec![228980]);
         assert_eq!(folders[1].path, PathBuf::from("/mnt/games/SteamLibrary"));
-        assert!(folders[1].app_ids.contains(&crate::SF6_APP_ID));
+        assert!(folders[1].app_ids.contains(&crate::games::SF6.steam_app_id));
     }
 
     #[test]

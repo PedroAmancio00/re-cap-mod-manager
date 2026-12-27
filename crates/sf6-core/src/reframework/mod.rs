@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use keyvalues_parser::Value;
 
 use crate::steam::find_steam_roots;
-use crate::{GameInstall, SF6_APP_ID};
+use crate::{GameDefinition, GameInstall};
 
 /// Proxy DLL REFramework installs into the game directory.
 pub const REFRAMEWORK_DLL: &str = "dinput8.dll";
@@ -38,7 +38,7 @@ pub fn reframework_status(game: &GameInstall, steam_roots: &[PathBuf]) -> Refram
     let installed = game.root.join(REFRAMEWORK_DLL).is_file();
     let mut launch_options = LaunchOptionsStatus::Unknown;
     for root in steam_roots {
-        for options in read_launch_options(root) {
+        for options in read_launch_options(game.game, root) {
             if has_override(&options) {
                 return ReframeworkStatus {
                     installed,
@@ -76,7 +76,7 @@ fn has_override(options: &str) -> bool {
 }
 
 /// Launch options for the game from every `userdata/*/config/localconfig.vdf`.
-fn read_launch_options(steam_root: &Path) -> Vec<String> {
+fn read_launch_options(game: &GameDefinition, steam_root: &Path) -> Vec<String> {
     let Ok(users) = std::fs::read_dir(steam_root.join("userdata")) else {
         return Vec::new();
     };
@@ -91,7 +91,7 @@ fn read_launch_options(steam_root: &Path) -> Vec<String> {
             continue;
         };
         let root = keyvalues_parser::Vdf::from(vdf);
-        let app_id = SF6_APP_ID.to_string();
+        let app_id = game.steam_app_id.to_string();
         let options = lookup(
             &root.value,
             &[
@@ -151,8 +151,8 @@ mod tests {
             std::fs::write(cfg.join("localconfig.vdf"), localconfig(options)).unwrap();
         }
         let install = GameInstall {
+            game: &crate::games::SF6,
             root: game,
-            app_id: SF6_APP_ID,
             version_hint: None,
         };
         (dir, install)

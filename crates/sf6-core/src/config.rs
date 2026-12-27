@@ -1,27 +1,72 @@
 //! User configuration stored in `~/.config/sf6-mod-manager/config.toml`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Directory name used under the XDG config and data directories.
+use crate::GameId;
+
+/// Directory name used under the XDG config and data directories. It dates
+/// from when only SF6 was supported; changing it would lose users' mods.
 pub const APP_DIR_NAME: &str = "sf6-mod-manager";
 
 const CONFIG_FILE_NAME: &str = "config.toml";
 
 /// Persistent user settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, from = "ConfigFile")]
 pub struct Config {
-    /// Manual game directory; skips automatic detection when set.
-    pub game_path: Option<PathBuf>,
+    /// The game selected in the GUI.
+    pub active_game: GameId,
     /// Manual Steam root; replaces the built-in search locations when set.
     pub steam_root: Option<PathBuf>,
     /// GUI color theme.
     pub theme: Theme,
+    /// Settings of each game; games without any are left out.
+    pub games: BTreeMap<GameId, GameSettings>,
+}
+
+/// Settings of one game.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameSettings {
+    /// Manual game directory; skips automatic detection when set.
+    pub game_path: Option<PathBuf>,
     /// Name of the profile selected in the GUI.
     pub active_profile: Option<String>,
+}
+
+/// The config file as read. Older versions kept SF6's settings at the top
+/// level; they move to `games` here.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ConfigFile {
+    active_game: GameId,
+    steam_root: Option<PathBuf>,
+    theme: Theme,
+    games: BTreeMap<GameId, GameSettings>,
+    game_path: Option<PathBuf>,
+    active_profile: Option<String>,
+}
+
+impl From<ConfigFile> for Config {
+    fn from(file: ConfigFile) -> Self {
+        let mut games = file.games;
+        if file.game_path.is_some() || file.active_profile.is_some() {
+            games.entry(GameId::Sf6).or_insert(GameSettings {
+                game_path: file.game_path,
+                active_profile: file.active_profile,
+            });
+        }
+        Self {
+            active_game: file.active_game,
+            steam_root: file.steam_root,
+            theme: file.theme,
+            games,
+        }
+    }
 }
 
 /// GUI color theme.
@@ -56,6 +101,16 @@ pub enum ConfigError {
 }
 
 impl Config {
+    /// The settings of `id`, or the defaults if it has none.
+    pub fn game(&self, id: GameId) -> GameSettings {
+        self.games.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// The settings of `id`, to change them.
+    pub fn game_mut(&mut self, id: GameId) -> &mut GameSettings {
+        self.games.entry(id).or_default()
+    }
+
     /// Default config file location (`$XDG_CONFIG_HOME/sf6-mod-manager/config.toml`).
     pub fn default_path() -> Result<PathBuf, ConfigError> {
         directories::ProjectDirs::from("", "", APP_DIR_NAME)
@@ -109,12 +164,13 @@ mod tests {
     fn round_trips_through_toml() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested/config.toml");
-        let config = Config {
-            game_path: Some("/games/Street Fighter 6".into()),
-            steam_root: None,
+        let mut config = Config {
+            active_game: GameId::Re4,
             theme: Theme::Dark,
-            active_profile: Some("Online safe".into()),
+            ..Config::default()
         };
+        config.game_mut(GameId::Sf6).game_path = Some("/games/Street Fighter 6".into());
+        config.game_mut(GameId::Re4).active_profile = Some("Online safe".into());
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
     }
@@ -128,5 +184,26 @@ mod tests {
             Config::load(&path),
             Err(ConfigError::Parse { .. })
         ));
+    }
+
+    #[test]
+    fn settings_from_before_other_games_belong_to_sf6() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "game_path = \"/games/sf6\"\ntheme = \"dark\"\nactive_profile = \"Online safe\"\n",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.active_game, GameId::Sf6);
+        assert_eq!(config.theme, Theme::Dark);
+        let sf6 = config.game(GameId::Sf6);
+        assert_eq!(sf6.game_path, Some("/games/sf6".into()));
+        assert_eq!(sf6.active_profile.as_deref(), Some("Online safe"));
+        assert_eq!(config.game(GameId::Re4), GameSettings::default());
+
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), config);
     }
 }
