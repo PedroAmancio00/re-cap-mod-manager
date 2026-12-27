@@ -6,7 +6,17 @@ use std::sync::{Arc, Mutex};
 
 use sf6_core::deploy::{DeployReport, VanillaReport};
 use sf6_core::reframework::install::{InstallRecord, UninstallReport};
-use sf6_core::Mod;
+use sf6_core::{Mod, ModId};
+
+/// Result of checking a mod's loose files against the game's own PAKs.
+pub struct FileCheck {
+    pub loose_files: usize,
+    /// Loose files no game PAK has.
+    pub missing: Vec<String>,
+    pub paks_read: usize,
+    /// Game PAKs that could not be read, with the reason.
+    pub unreadable: Vec<(String, String)>,
+}
 
 /// Which settings field a folder picker fills in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +35,8 @@ pub enum Outcome {
     ),
     ReframeworkInstalled(Result<InstallRecord, String>),
     ReframeworkRemoved(Result<UninstallReport, String>),
+    /// A mod's files checked against the game's own PAKs.
+    FilesChecked(ModId, FileCheck),
     /// One entry per picked source: its file name and the import result.
     Imported(Vec<(String, Result<Vec<Mod>, String>)>),
     Picked(PickTarget, Option<PathBuf>),

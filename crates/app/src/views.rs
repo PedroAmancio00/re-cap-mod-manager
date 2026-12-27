@@ -449,6 +449,95 @@ impl ModManagerApp {
         }
     }
 
+    /// File lists with per-file include checkboxes, quick filters and the
+    /// check against the game's own PAKs.
+    fn file_controls(&mut self, ui: &mut egui::Ui, m: &Mod) {
+        let is_gui = |f: &str| f.to_ascii_lowercase().contains(".gui.");
+        let is_movie = |f: &str| f.to_ascii_lowercase().contains(".mov.");
+        let all = || {
+            m.options
+                .iter()
+                .flat_map(|o| o.files.iter().map(move |f| (o, f)))
+        };
+        let excluded = |app: &Self, o: &sf6_core::ModOption, f: &str| {
+            app.profile.is_file_excluded(&m.id, &o.id, f)
+        };
+        let skipped = all().filter(|(o, f)| excluded(self, o, &f.0)).count();
+        let missing: Vec<String> = match &self.file_check {
+            Some((id, missing)) if id == &m.id => missing.clone(),
+            _ => Vec::new(),
+        };
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Files");
+            if skipped > 0 {
+                ui.colored_label(WARN, format!("{skipped} left out of deploys"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (label, pick) in [
+                ("UI layouts (.gui)", &is_gui as &dyn Fn(&str) -> bool),
+                ("Movies (.mov)", &is_movie),
+            ] {
+                let matching: Vec<_> = all().filter(|(_, f)| pick(&f.0)).collect();
+                if matching.is_empty() {
+                    continue;
+                }
+                let all_out = matching.iter().all(|(o, f)| excluded(self, o, &f.0));
+                let text = if all_out {
+                    format!("Include {label}")
+                } else {
+                    format!("Leave out {label}")
+                };
+                if ui.small_button(text).clicked() {
+                    self.set_files_excluded_where(&m.id, pick, !all_out);
+                }
+            }
+            if ui
+                .add_enabled(
+                    !self.busy() && self.game.is_ok(),
+                    egui::Button::new("Check against game").small(),
+                )
+                .on_hover_text("Looks up each loose file in the game's own PAKs (read only)")
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_file_check(&ctx, &m.id);
+            }
+        });
+
+        for option in &m.options {
+            let title = if m.has_options() {
+                format!("{} ({})", option.name, option.files.len())
+            } else {
+                format!("All files ({})", option.files.len())
+            };
+            egui::CollapsingHeader::new(title)
+                .id_salt(("option_files", &m.id, &option.id))
+                .default_open(!missing.is_empty())
+                .show(ui, |ui| {
+                    ui.weak("Untick a file to leave it out of deploys.");
+                    for file in &option.files {
+                        let mut included = !excluded(self, option, &file.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .checkbox(&mut included, RichText::new(&file.0).small())
+                                .changed()
+                            {
+                                self.set_file_excluded(&m.id, &option.id, &file.0, !included);
+                            }
+                            if missing.contains(&file.0) {
+                                ui.colored_label(WARN, RichText::new("not in game").small())
+                                    .on_hover_text(
+                                        "No game PAK has this path: the mod may be for another game version",
+                                    );
+                            }
+                        });
+                    }
+                });
+        }
+    }
+
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         let Some(m) = self
             .selected
@@ -552,20 +641,7 @@ impl ModManagerApp {
                 }
             }
             ui.add_space(6.0);
-            for option in &m.options {
-                let title = if m.has_options() {
-                    format!("Files: {} ({})", option.name, option.files.len())
-                } else {
-                    format!("Files ({})", option.files.len())
-                };
-                egui::CollapsingHeader::new(title)
-                    .id_salt(("option_files", &m.id, &option.id))
-                    .show(ui, |ui| {
-                        for file in &option.files {
-                            ui.small(&file.0);
-                        }
-                    });
-            }
+            self.file_controls(ui, &m);
             ui.add_space(10.0);
             if ui
                 .add_enabled(

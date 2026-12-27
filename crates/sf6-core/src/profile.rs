@@ -19,6 +19,14 @@ pub struct ProfileEntry {
     /// Enabled option ids of the mod; `None` means the mod's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<String>>,
+    /// Files left out of the deploy, as `<option id>/<file>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_files: Vec<String>,
+}
+
+/// Key of a file in [`ProfileEntry::excluded_files`].
+pub fn file_key(option: &str, file: &str) -> String {
+    format!("{option}/{file}")
 }
 
 /// A named set of mods; entry order is the load order (later wins).
@@ -128,6 +136,7 @@ impl Profile {
                     mod_id: m.id.clone(),
                     enabled: false,
                     options: None,
+                    excluded_files: Vec::new(),
                 });
                 added = true;
             }
@@ -135,18 +144,53 @@ impl Profile {
         removed || added
     }
 
-    /// Enabled mods in load order, each narrowed to its enabled options.
-    /// Mods with no option enabled are left out.
+    /// Enabled mods in load order, each narrowed to its enabled options and
+    /// included files (see [`Profile::narrow`]).
     pub fn enabled_mods(&self, mods: &[Mod]) -> Vec<Mod> {
         self.entries
             .iter()
             .filter(|e| e.enabled)
-            .filter_map(|e| {
-                let m = mods.iter().find(|m| m.id == e.mod_id)?;
-                let options = m.resolve_options(e.options.as_deref());
-                (!options.is_empty()).then(|| m.with_options(&options))
-            })
+            .filter_map(|e| self.narrow(mods.iter().find(|m| m.id == e.mod_id)?))
             .collect()
+    }
+
+    /// `m` as this profile would deploy it: only its enabled options, without
+    /// excluded files. `None` when nothing is left.
+    pub fn narrow(&self, m: &Mod) -> Option<Mod> {
+        let entry = self.entries.iter().find(|e| e.mod_id == m.id);
+        let options = m.resolve_options(entry.and_then(|e| e.options.as_deref()));
+        let excluded: &[String] = entry.map_or(&[], |e| &e.excluded_files);
+        let mut narrowed = m.with_options(&options);
+        // Drop options whose every file was excluded.
+        narrowed.options.retain_mut(|option| {
+            let before = option.files.len();
+            let id = option.id.clone();
+            option
+                .files
+                .retain(|f| !excluded.contains(&file_key(&id, &f.0)));
+            before == 0 || !option.files.is_empty()
+        });
+        (!narrowed.options.is_empty()).then_some(narrowed)
+    }
+
+    /// Whether a file of a mod is left out of the deploy.
+    pub fn is_file_excluded(&self, id: &ModId, option: &str, file: &str) -> bool {
+        let key = file_key(option, file);
+        self.entries
+            .iter()
+            .any(|e| &e.mod_id == id && e.excluded_files.contains(&key))
+    }
+
+    /// Leaves a file of a mod out of the deploy, or puts it back.
+    pub fn set_file_excluded(&mut self, id: &ModId, option: &str, file: &str, excluded: bool) {
+        let key = file_key(option, file);
+        if let Some(entry) = self.entries.iter_mut().find(|e| &e.mod_id == id) {
+            entry.excluded_files.retain(|k| k != &key);
+            if excluded {
+                entry.excluded_files.push(key);
+                entry.excluded_files.sort();
+            }
+        }
     }
 
     /// Enabled option ids of `m`, in option order.
@@ -365,6 +409,19 @@ mod tests {
         profile.set_option(&mods[0], "main", false);
         profile.set_option(&mods[0], "coat", false);
         assert!(profile.enabled_mods(&mods).is_empty());
+
+        // Excluded files are left out; an option left empty is dropped.
+        profile.set_option(&mods[0], "main", true);
+        profile.set_option(&mods[0], "coat", true);
+        profile.set_file_excluded(&mods[0].id, "coat", "natives/stm/a", true);
+        assert!(profile.is_file_excluded(&mods[0].id, "coat", "natives/stm/a"));
+        let enabled = profile.enabled_mods(&mods);
+        let ids: Vec<_> = enabled[0].options.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["main"]);
+        profile.set_file_excluded(&mods[0].id, "main", "natives/stm/a", true);
+        assert!(profile.enabled_mods(&mods).is_empty());
+        profile.set_file_excluded(&mods[0].id, "main", "natives/stm/a", false);
+        assert_eq!(profile.enabled_mods(&mods).len(), 1);
 
         // The choice survives a save and load.
         let dir = tempfile::tempdir().unwrap();

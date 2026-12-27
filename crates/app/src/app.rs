@@ -16,7 +16,7 @@ use sf6_core::{
     Category, Config, GameInstall, Mod, ModId, ModLibrary, Profile, ProfileStore, Theme,
 };
 
-use crate::worker::{Outcome, PickTarget, Task};
+use crate::worker::{FileCheck, Outcome, PickTarget, Task};
 
 /// Which mods the list shows.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -93,6 +93,9 @@ pub struct ModManagerApp {
     pub game_update: Option<GameUpdate>,
     pub deployed: bool,
     pub reframework: Option<ReframeworkStatus>,
+    /// The last "check files against the game" result: mod and its files
+    /// that no game PAK has.
+    pub file_check: Option<(ModId, Vec<String>)>,
     /// Set while Street Fighter 6 is running; game files are then left alone.
     pub game_running: Option<RunningGame>,
     running_check: Option<RunningCheck>,
@@ -139,6 +142,7 @@ impl ModManagerApp {
             game_update: None,
             deployed: false,
             reframework: None,
+            file_check: None,
             game_running: None,
             running_check: directories::BaseDirs::new().map(|d| RunningCheck::system(d.home_dir())),
             last_running_check: None,
@@ -259,7 +263,7 @@ impl ModManagerApp {
             .manifest()
             .ok()
             .flatten();
-        let text = sf6_core::diagnostics::report(&game, manifest.as_ref());
+        let text = sf6_core::diagnostics::report(&game, manifest.as_ref(), &self.mods);
         tracing::info!("diagnostics:\n{text}");
         ctx.copy_text(text);
         self.info("Diagnostics copied to the clipboard");
@@ -644,6 +648,67 @@ impl ModManagerApp {
         }));
     }
 
+    /// Leaves one file of a mod out of deploys, or puts it back.
+    pub fn set_file_excluded(&mut self, id: &ModId, option: &str, file: &str, excluded: bool) {
+        self.profile.set_file_excluded(id, option, file, excluded);
+        self.save_profile();
+        self.refresh_conflicts();
+    }
+
+    /// Excludes or includes every file of a mod that matches `pick`.
+    pub fn set_files_excluded_where(
+        &mut self,
+        id: &ModId,
+        pick: impl Fn(&str) -> bool,
+        excluded: bool,
+    ) {
+        let Some(m) = self.mods.iter().find(|m| &m.id == id).cloned() else {
+            return;
+        };
+        for option in &m.options {
+            for file in option.files.iter().filter(|f| pick(&f.0)) {
+                self.profile
+                    .set_file_excluded(id, &option.id, &file.0, excluded);
+            }
+        }
+        self.save_profile();
+        self.refresh_conflicts();
+    }
+
+    /// Checks a mod's loose files against the game's own PAKs in the
+    /// background. Reads only.
+    pub fn start_file_check(&mut self, ctx: &egui::Context, id: &ModId) {
+        let Ok(game) = self.game.clone() else { return };
+        let Some(m) = self.mods.iter().find(|m| &m.id == id).cloned() else {
+            return;
+        };
+        let ours: Vec<PathBuf> = Deployer::new(&game, &self.library, self.manifest_path.clone())
+            .manifest()
+            .ok()
+            .flatten()
+            .map(|manifest| manifest.created_files.into_iter().map(|f| f.path).collect())
+            .unwrap_or_default();
+        self.task = Some(Task::spawn(
+            ctx,
+            "Checking files against the game",
+            move || {
+                let index = sf6_core::diagnostics::GameIndex::load(&game, &ours);
+                let check = FileCheck {
+                    loose_files: m
+                        .options
+                        .iter()
+                        .flat_map(|o| &o.files)
+                        .filter(|f| f.0.starts_with("natives/"))
+                        .count(),
+                    missing: index.missing_files(&m),
+                    paks_read: index.read.len(),
+                    unreadable: index.unreadable.clone(),
+                };
+                Outcome::FilesChecked(m.id.clone(), check)
+            },
+        ));
+    }
+
     /// Deploys one mod by itself (with its enabled options), to find out
     /// whether it is the one that breaks the game. The profile is unchanged;
     /// a normal Deploy puts the full set back.
@@ -655,7 +720,10 @@ impl ModManagerApp {
         let Some(m) = self.mods.iter().find(|m| &m.id == id) else {
             return;
         };
-        let only = m.with_options(&self.profile.selected_options(m));
+        let Some(only) = self.profile.narrow(m) else {
+            self.warn("Nothing to deploy: every option or file of this mod is turned off");
+            return;
+        };
         let library = self.library.clone();
         let manifest = self.manifest_path.clone();
         self.info(format!(
@@ -852,6 +920,29 @@ impl ModManagerApp {
             }
             Outcome::ReframeworkRemoved(Err(err)) => {
                 self.error(format!("Could not remove REFramework: {err}"));
+            }
+            Outcome::FilesChecked(id, check) => {
+                for (name, err) in &check.unreadable {
+                    self.warn(format!("Could not read {name}: {err}"));
+                }
+                if check.paks_read == 0 {
+                    self.warn("No game PAK could be read, so the files were not checked");
+                } else if check.missing.is_empty() {
+                    self.info(format!(
+                        "All {} loose file(s) of {} exist in the game",
+                        check.loose_files,
+                        self.mod_name(&id)
+                    ));
+                } else {
+                    self.warn(format!(
+                        "{} of {} loose file(s) of {} do not exist in the game (made for \
+                         another game version, or a wrong path). They are marked in the file list.",
+                        check.missing.len(),
+                        check.loose_files,
+                        self.mod_name(&id)
+                    ));
+                }
+                self.file_check = Some((id, check.missing));
             }
             Outcome::Imported(results) => {
                 for (source, result) in results {
