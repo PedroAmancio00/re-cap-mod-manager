@@ -2,10 +2,10 @@
 Type=Application
 Name=RE:CAP Mod Manager
 GenericName=Mod Manager
-Comment=Manage Street Fighter 6 mods on Linux
+Comment=Manage Street Fighter 6 and Resident Evil 4 mods on Linux
 Exec=re-cap-mod-manager
 Icon=io.github.pedroamancio00.ReCapModManager
 Terminal=false
 Categories=Game;Utility;
-Keywords=mods;modding;Street Fighter;SF6;REFramework;
+Keywords=mods;modding;Street Fighter;SF6;Resident Evil;RE4;REFramework;
 StartupWMClass=io.github.pedroamancio00.ReCapModManager

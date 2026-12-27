@@ -1,10 +1,15 @@
 # Manual testing checklist
 
-Run these on a real Street Fighter 6 install before a release. Use offline modes only.
+Run these on a real install of each supported game before a release. Use offline modes only.
 
 ## Setup
 - [ ] Fresh start: no `~/.config/sf6-mod-manager` and no `~/.local/share/sf6-mod-manager`.
 - [ ] The game is detected automatically: native Steam, a secondary library, and Flatpak Steam.
+
+## Game selector
+- [ ] Existing SF6 mods, profiles and deploy state are still there after updating the app.
+- [ ] Switching to Resident Evil 4 and back keeps each game's mods, profile and deploy state.
+- [ ] A Resident Evil 4 deploy writes `patch_007` (with six official patches) and the mod shows in game, first without and then with REFramework.
 
 ## PAK format (see `docs/pak-format.md`)
 - [ ] Note the version and flags of the base and official patch PAKs, and the highest official `patch_NNN`.

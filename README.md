@@ -1,20 +1,22 @@
 # re-cap-mod-manager
 
-A native Linux mod manager for **Street Fighter 6** (Steam + Proton), inspired by
+A native Linux mod manager for **Street Fighter 6** and **Resident Evil 4** (the 2023
+remake) on Steam + Proton, inspired by
 Fluffy Mod Manager. Written in Rust with [egui](https://github.com/emilk/egui).
 
 > **Status:** early development. Nothing is usable yet.
 
 ## Goals (v1)
 
-- Detect the SF6 Steam install automatically (multiple libraries, Flatpak Steam).
+- Detect the Steam install of each game automatically (multiple libraries, Flatpak Steam).
 - Import mods from `.zip`, `.7z` or folders into a managed library.
 - Enable, disable and reorder mods; group them by character or category.
 - Deploy by generating a patch PAK. The original game PAKs are never modified.
 - Profiles, and a one-click **Restore vanilla**.
 - Detect REFramework and check the Proton DLL override.
 
-Support for other RE Engine games may come later; the PAK crate is kept game-agnostic.
+Each supported game is a `GameDefinition` in `crates/sf6-core/src/games.rs`; the PAK crate
+is kept game-agnostic.
 
 ## Workspace layout
 
@@ -45,7 +47,7 @@ AppImage and Flatpak builds are described in [docs/packaging.md](docs/packaging.
 
 ## Using it
 
-1. Start `re-cap-mod-manager`. The game is detected automatically, or you can set its folder in **Settings**.
+1. Start `re-cap-mod-manager`. Pick the game in the top bar; each game has its own mods and profiles. It is detected automatically, or you can set its folder in **Settings**.
 2. Add mods with **Import archive…** (`.zip`/`.7z`) or **Import folder…**. One archive is one mod. Fluffy-style variant and addon folders inside it become options of that mod, chosen with the checkboxes under it. Variants that replace the same files are alternatives; addons (folders named "addon" or "optional") load after the variants and start off.
 3. Tick the mods you want. Drag **☰** to change load order; mods lower in the list win conflicts, which are marked with ⚠.
 4. Press **Deploy**. Press **Restore vanilla** to remove everything the manager created.
