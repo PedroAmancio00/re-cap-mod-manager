@@ -4,64 +4,59 @@
 //! folder name, archive name) and loose-file paths. The result is a guess the
 //! user can change later.
 
+use crate::games::GameDefinition;
 use crate::model::Category;
 
-/// Playable characters and the lowercase aliases that identify them.
-const ROSTER: &[(&str, &[&str])] = &[
-    ("Ryu", &["ryu"]),
-    ("Ken", &["ken"]),
-    ("Chun-Li", &["chun-li", "chun li", "chunli"]),
-    ("Guile", &["guile"]),
-    ("Luke", &["luke"]),
-    ("Jamie", &["jamie"]),
-    ("Kimberly", &["kimberly"]),
-    ("Juri", &["juri"]),
-    ("Dee Jay", &["dee jay", "deejay", "dee-jay"]),
-    ("Cammy", &["cammy"]),
-    ("Manon", &["manon"]),
-    ("Marisa", &["marisa"]),
-    ("JP", &["jp"]),
-    ("Zangief", &["zangief", "gief"]),
-    ("Lily", &["lily"]),
-    ("Dhalsim", &["dhalsim"]),
-    ("E. Honda", &["e. honda", "e.honda", "ehonda", "honda"]),
-    ("Blanka", &["blanka"]),
-    ("Rashid", &["rashid"]),
-    ("A.K.I.", &["a.k.i.", "a.k.i", "aki"]),
-    ("Ed", &["ed"]),
-    ("Akuma", &["akuma", "gouki"]),
-    ("M. Bison", &["m. bison", "m.bison", "bison", "vega"]),
-    ("Terry", &["terry"]),
-    ("Mai", &["mai"]),
-    ("Elena", &["elena"]),
-    ("Sagat", &["sagat"]),
-    ("C. Viper", &["c. viper", "c.viper", "cviper", "viper"]),
-    ("Alex", &["alex"]),
-    ("Ingrid", &["ingrid"]),
-];
-
 /// Guesses a category from human-readable names, then loose-file paths.
+///
+/// In names a weapon word beats a character ("Krauser's knife"); in paths a
+/// character's own folder beats the general ones, as costume mods often touch
+/// UI files too.
 pub fn guess_category<'a>(
+    game: &GameDefinition,
     names: impl IntoIterator<Item = &'a str>,
     paths: impl IntoIterator<Item = &'a str>,
 ) -> Category {
     for name in names {
-        if let Some(character) = find_character(name) {
+        if has_weapon_word(game, name) {
+            return Category::Weapon;
+        }
+        if let Some(character) = find_character(game, name) {
             return Category::Character(character.to_owned());
         }
     }
+    let mut general = None;
     for path in paths {
-        if let Some(category) = category_from_path(path) {
-            return category;
+        if let Some(character) = character_from_path(game, path) {
+            return Category::Character(character.to_owned());
+        }
+        if general.is_none() {
+            general = category_from_path(path);
         }
     }
-    Category::Other
+    general.unwrap_or(Category::Other)
 }
 
-/// Finds a roster alias appearing as a whole word in `text`.
-fn find_character(text: &str) -> Option<&'static str> {
+fn has_weapon_word(game: &GameDefinition, text: &str) -> bool {
     let text = normalize(text);
-    ROSTER
+    game.weapon_words
+        .iter()
+        .any(|word| contains_word(&text, word))
+}
+
+fn character_from_path(game: &GameDefinition, path: &str) -> Option<&'static str> {
+    path.split('/').find_map(|segment| {
+        game.character_folders
+            .iter()
+            .find(|(folder, _)| segment.eq_ignore_ascii_case(folder))
+            .map(|(_, name)| *name)
+    })
+}
+
+/// Finds a character alias appearing as a whole word in `text`.
+fn find_character(game: &GameDefinition, text: &str) -> Option<&'static str> {
+    let text = normalize(text);
+    game.characters
         .iter()
         .find(|(_, aliases)| {
             aliases
@@ -94,6 +89,8 @@ fn category_from_path(path: &str) -> Option<Category> {
         Some(Category::Audio)
     } else if has("stage") || has("environment") {
         Some(Category::Stage)
+    } else if has("wp") {
+        Some(Category::Weapon)
     } else {
         None
     }
@@ -102,9 +99,10 @@ fn category_from_path(path: &str) -> Option<Category> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::{RE4, SF6};
 
     fn character(name: &str) -> Category {
-        guess_category([name], [])
+        guess_category(&SF6, [name], [])
     }
 
     #[test]
@@ -133,16 +131,45 @@ mod tests {
     #[test]
     fn falls_back_to_paths() {
         assert_eq!(
-            guess_category(["Cool mod"], ["natives/stm/gui/title/logo.tex.1"]),
+            guess_category(&SF6, ["Cool mod"], ["natives/stm/gui/title/logo.tex.1"]),
             Category::Ui
         );
         assert_eq!(
-            guess_category(["Cool mod"], ["natives/stm/sound/bgm.bnk.2"]),
+            guess_category(&SF6, ["Cool mod"], ["natives/stm/sound/bgm.bnk.2"]),
             Category::Audio
         );
         assert_eq!(
-            guess_category(["Cool mod"], ["natives/stm/x"]),
+            guess_category(&SF6, ["Cool mod"], ["natives/stm/x"]),
             Category::Other
+        );
+    }
+
+    #[test]
+    fn re4_names_and_paths() {
+        let by_name = |name| guess_category(&RE4, [name], []);
+        assert_eq!(by_name("Ada Red Dress"), Category::Character("Ada".into()));
+        assert_eq!(by_name("Krauser's Knife"), Category::Weapon);
+        assert_eq!(by_name("Adaptive HUD"), Category::Other);
+        // Street Fighter characters mean nothing here, and vice versa.
+        assert_eq!(by_name("Ryu gi"), Category::Other);
+        assert_eq!(character("Leon outfit"), Category::Other);
+
+        let by_path =
+            |paths: &[&'static str]| guess_category(&RE4, ["Cool mod"], paths.iter().copied());
+        assert_eq!(
+            by_path(&[
+                "natives/STM/_Chainsaw/UI/icon.tex.143221013",
+                "natives/STM/_Chainsaw/Character/ch/cha1/cha100/body.mesh.221108797",
+            ]),
+            Category::Character("Ashley".into())
+        );
+        assert_eq!(
+            by_path(&["natives/STM/_Chainsaw/Character/wp/wp40/wp4000.mesh.221108797"]),
+            Category::Weapon
+        );
+        assert_eq!(
+            by_path(&["natives/STM/_Chainsaw/Environment/st/st40/a.tex.143221013"]),
+            Category::Stage
         );
     }
 }

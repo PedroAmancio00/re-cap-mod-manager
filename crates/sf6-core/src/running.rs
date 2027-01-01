@@ -1,17 +1,16 @@
-//! Detecting whether Street Fighter 6 is running, so that the game's files
+//! Detecting whether a game is running, so that the game's files
 //! are not changed under it.
 //!
 //! Outside a sandbox the process list (`/proc`) is the source of truth: the
-//! game runs under Proton as `StreetFighter6.exe`. Inside Flatpak the host's
+//! game runs under Proton as its Windows executable. Inside Flatpak the host's
 //! processes are hidden, so Steam's `registry.vdf` is read instead: Steam sets
 //! `apps/<app id>/Running` to `1` while a game runs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::game::GAME_EXECUTABLE;
 use crate::reframework::lookup;
-use crate::SF6_APP_ID;
+use crate::GameDefinition;
 
 /// How the running game was noticed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +24,7 @@ pub enum RunningGame {
 /// Where to look; [`RunningCheck::system`] for the real system.
 #[derive(Debug, Clone)]
 pub struct RunningCheck {
+    pub game: &'static GameDefinition,
     pub proc_root: PathBuf,
     /// Whether host processes are hidden (Flatpak), so `/proc` cannot tell.
     pub sandboxed: bool,
@@ -32,9 +32,10 @@ pub struct RunningCheck {
 }
 
 impl RunningCheck {
-    /// The checks for this system and the user's home folder.
-    pub fn system(home: &Path) -> Self {
+    /// The checks for `game` on this system and the user's home folder.
+    pub fn system(game: &'static GameDefinition, home: &Path) -> Self {
         Self {
+            game,
             proc_root: PathBuf::from("/proc"),
             sandboxed: Path::new("/.flatpak-info").exists(),
             registry_files: vec![
@@ -46,7 +47,7 @@ impl RunningCheck {
 
     /// Whether the game is running, and how that was seen.
     pub fn detect(&self) -> Option<RunningGame> {
-        if let Some(pid) = find_game_process(&self.proc_root) {
+        if let Some(pid) = find_game_process(self.game, &self.proc_root) {
             return Some(RunningGame::Process(pid));
         }
         if !self.sandboxed {
@@ -56,13 +57,13 @@ impl RunningCheck {
         }
         self.registry_files
             .iter()
-            .find(|path| registry_says_running(path))
+            .find(|path| registry_says_running(self.game, path))
             .map(|path| RunningGame::SteamRegistry(path.clone()))
     }
 }
 
 /// The pid of a process running the game's executable, if any.
-pub fn find_game_process(proc_root: &Path) -> Option<u32> {
+pub fn find_game_process(game: &GameDefinition, proc_root: &Path) -> Option<u32> {
     let entries = fs::read_dir(proc_root).ok()?;
     let mut pids: Vec<u32> = entries
         .filter_map(Result::ok)
@@ -70,10 +71,10 @@ pub fn find_game_process(proc_root: &Path) -> Option<u32> {
         .collect();
     pids.sort_unstable();
     pids.into_iter()
-        .find(|pid| is_game_process(&proc_root.join(pid.to_string())))
+        .find(|pid| is_game_process(game, &proc_root.join(pid.to_string())))
 }
 
-fn is_game_process(dir: &Path) -> bool {
+fn is_game_process(game: &GameDefinition, dir: &Path) -> bool {
     let Ok(cmdline) = fs::read(dir.join("cmdline")) else {
         return false;
     };
@@ -85,11 +86,11 @@ fn is_game_process(dir: &Path) -> bool {
             let arg = String::from_utf8_lossy(arg);
             arg.rsplit(['/', '\\'])
                 .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case(GAME_EXECUTABLE))
+                .is_some_and(|name| name.eq_ignore_ascii_case(game.executable))
         })
 }
 
-fn registry_says_running(path: &Path) -> bool {
+fn registry_says_running(game: &GameDefinition, path: &Path) -> bool {
     let Ok(text) = fs::read_to_string(path) else {
         return false;
     };
@@ -98,7 +99,7 @@ fn registry_says_running(path: &Path) -> bool {
         return false;
     };
     let root = keyvalues_parser::Vdf::from(vdf);
-    let app_id = SF6_APP_ID.to_string();
+    let app_id = game.steam_app_id.to_string();
     let base = ["HKCU", "Software", "Valve", "Steam"];
     let running = lookup(
         &root.value,
@@ -111,6 +112,7 @@ fn registry_says_running(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::{RE4, SF6};
 
     fn process(proc_root: &Path, pid: u32, args: &[&str]) {
         let dir = proc_root.join(pid.to_string());
@@ -133,6 +135,7 @@ mod tests {
 
     fn check(dir: &Path, sandboxed: bool) -> RunningCheck {
         RunningCheck {
+            game: &SF6,
             proc_root: dir.join("proc"),
             sandboxed,
             registry_files: vec![dir.join("home/.steam/registry.vdf")],
@@ -159,6 +162,10 @@ mod tests {
             check(dir.path(), false).detect(),
             Some(RunningGame::Process(4242))
         );
+        // Another game running does not count.
+        let mut other = check(dir.path(), false);
+        other.game = &RE4;
+        assert_eq!(other.detect(), None);
     }
 
     #[test]

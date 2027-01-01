@@ -56,6 +56,12 @@ impl GameIndex {
         index
     }
 
+    /// Whether every game PAK was read. If not, a file that seems to be
+    /// missing may be in a PAK that could not be read.
+    pub fn is_complete(&self) -> bool {
+        !self.read.is_empty() && self.unreadable.is_empty()
+    }
+
     pub fn contains(&self, game_path: &str) -> bool {
         self.hashes.contains(&PathHash::of(game_path))
     }
@@ -80,6 +86,7 @@ impl GameIndex {
 pub fn report(game: &GameInstall, manifest: Option<&DeployManifest>, mods: &[Mod]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "RE:CAP Mod Manager {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "Game: {}", game.game.name);
     let _ = writeln!(out, "Game folder: {}", game.root.display());
     let _ = writeln!(
         out,
@@ -158,8 +165,8 @@ pub fn report(game: &GameInstall, manifest: Option<&DeployManifest>, mods: &[Mod
             for (name, err) in &index.unreadable {
                 let _ = writeln!(out, "  could not read {name}: {err}");
             }
-            if index.read.is_empty() {
-                let _ = writeln!(out, "  (no readable game PAK)");
+            if !index.is_complete() {
+                let _ = writeln!(out, "  (not checked: not every game PAK is readable)");
             } else {
                 for id in &m.mods {
                     let Some(library_mod) = mods.iter().find(|x| &x.id == id) else {
@@ -263,7 +270,7 @@ mod tests {
 
         let game = GameInstall {
             root: root.clone(),
-            app_id: crate::SF6_APP_ID,
+            game: &crate::games::SF6,
             version_hint: Some("26450656".into()),
         };
         let manifest = DeployManifest {
@@ -307,7 +314,7 @@ mod tests {
         writer.finish().unwrap();
         let game = GameInstall {
             root,
-            app_id: crate::SF6_APP_ID,
+            game: &crate::games::SF6,
             version_hint: None,
         };
         let m = Mod {
@@ -336,7 +343,34 @@ mod tests {
             }],
         };
         let index = GameIndex::load(&game, &[]);
+        assert!(index.is_complete());
         assert_eq!(index.read, ["re_chunk_000.pak"]);
         assert_eq!(index.missing_files(&m), ["natives/stm/gui/title.gui.2.x64"]);
+    }
+
+    #[test]
+    fn an_encrypted_game_pak_makes_the_index_incomplete() {
+        // RE4's PAKs have encrypted entry tables (flag 0x08). A readable mod
+        // PAK next to them must not make the check look conclusive.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("re_chunk_000.pak"),
+            b"KPKA\x04\x00\x08\x00\x00\x00\x00\x00hash",
+        )
+        .unwrap();
+        let file = File::create(dir.path().join("re_chunk_000.pak.patch_001.pak")).unwrap();
+        PakWriter::new(file, 0, WriteCompression::Store)
+            .unwrap()
+            .finish()
+            .unwrap();
+        let game = GameInstall {
+            game: &crate::games::RE4,
+            root: dir.path().to_path_buf(),
+            version_hint: None,
+        };
+        let index = GameIndex::load(&game, &[]);
+        assert_eq!(index.read.len(), 1);
+        assert_eq!(index.unreadable.len(), 1);
+        assert!(!index.is_complete());
     }
 }

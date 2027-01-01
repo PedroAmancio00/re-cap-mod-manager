@@ -6,7 +6,7 @@ use std::io::Cursor;
 use ree_pak::{PakReader, PathHash};
 
 use super::*;
-use crate::game::GAME_EXECUTABLE;
+use crate::games::{RE4, SF6};
 use crate::model::ModId;
 
 const OFFICIAL_1: &[u8] = b"official patch 1";
@@ -59,7 +59,7 @@ fn pak_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("game");
-    touch(&root.join(GAME_EXECUTABLE), b"");
+    touch(&root.join(SF6.executable), b"");
     touch(&root.join("re_chunk_000.pak"), b"base");
     touch(&root.join("re_chunk_000.pak.patch_001.pak"), OFFICIAL_1);
     touch(&root.join("re_chunk_000.pak.patch_002.pak"), OFFICIAL_2);
@@ -79,7 +79,7 @@ fn fixture() -> Fixture {
     );
     touch(&src.join("script/reframework/autorun/hud.lua"), b"-- lua");
 
-    let library = ModLibrary::new(dir.path().join("library"));
+    let library = ModLibrary::new(dir.path().join("library"), &SF6);
     let mut mods = HashMap::new();
     for name in ["loose", "pak", "script"] {
         let m = library.import(&src.join(name)).unwrap().remove(0);
@@ -88,8 +88,8 @@ fn fixture() -> Fixture {
 
     Fixture {
         game: GameInstall {
+            game: &SF6,
             root,
-            app_id: crate::SF6_APP_ID,
             version_hint: Some("100".into()),
         },
         library,
@@ -344,4 +344,43 @@ fn addon_options_override_their_base_without_a_conflict() {
         read_patch(fx.root(), PATCH_3, "natives/stm/hat.mesh.1").unwrap(),
         b"hat"
     );
+}
+
+#[test]
+fn re4_deploys_after_its_official_patches_and_restores() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    touch(&root.join(RE4.executable), b"");
+    touch(&root.join("re_chunk_000.pak"), b"base");
+    // The game ships six patches.
+    for n in 1..=6 {
+        touch(
+            &root.join(format!("re_chunk_000.pak.patch_{n:03}.pak")),
+            b"official",
+        );
+    }
+    let src = dir.path().join("Leon suit");
+    let asset = "natives/STM/_Chainsaw/Character/ch/cha0/cha000/body.tex.143221013";
+    touch(&src.join(asset), b"suit");
+
+    let library = ModLibrary::new(dir.path().join("library"), &RE4);
+    let mods = library.import(&src).unwrap();
+    assert_eq!(
+        mods[0].category,
+        crate::Category::Character("Leon".to_owned())
+    );
+    let game = GameInstall {
+        game: &RE4,
+        root: root.clone(),
+        version_hint: None,
+    };
+    let deployer = Deployer::new(&game, &library, dir.path().join("deploy.json"));
+    deployer.deploy(&mods).unwrap();
+    let patch = "re_chunk_000.pak.patch_007.pak";
+    assert_eq!(read_patch(&root, patch, asset).unwrap(), b"suit");
+
+    let report = deployer.restore_vanilla().unwrap();
+    assert_eq!(report.undeploy.removed, [PathBuf::from(patch)]);
+    assert!(!report.suggest_verify);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 8);
 }

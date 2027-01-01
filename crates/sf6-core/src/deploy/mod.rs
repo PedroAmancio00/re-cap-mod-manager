@@ -14,7 +14,7 @@ use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ree_pak::patch::{patch_file_name, PatchScan, DEFAULT_BASE_PAK};
+use ree_pak::patch::{patch_file_name, PatchScan};
 use ree_pak::{PakError, PakReader, PakWriter, WriteCompression};
 use thiserror::Error;
 
@@ -23,18 +23,16 @@ pub use plan::{
     plan_deploy, Conflict, ConflictTarget, DeployPlan, PakSource, PlannedCopy, PlannedEntry,
 };
 
-use crate::config::APP_DIR_NAME;
 use crate::library::{ImportError, ModLibrary};
 use crate::model::{Mod, ModId};
 use crate::GameInstall;
 
-const MANIFEST_FILE: &str = "deploy.json";
+/// Name of the manifest in a game's data directory.
+pub const MANIFEST_FILE: &str = "deploy.json";
 
 /// Errors produced while deploying or undeploying.
 #[derive(Debug, Error)]
 pub enum DeployError {
-    #[error("could not determine the user's data directory")]
-    NoDataDir,
     #[error("failed to access {path}: {source}")]
     Io {
         path: PathBuf,
@@ -116,13 +114,6 @@ pub struct Deployer<'a> {
     pub manifest_path: PathBuf,
 }
 
-/// Default manifest location: `$XDG_DATA_HOME/sf6-mod-manager/deploy.json`.
-pub fn default_manifest_path() -> Result<PathBuf, DeployError> {
-    directories::ProjectDirs::from("", "", APP_DIR_NAME)
-        .map(|dirs| dirs.data_dir().join(MANIFEST_FILE))
-        .ok_or(DeployError::NoDataDir)
-}
-
 impl<'a> Deployer<'a> {
     pub fn new(game: &'a GameInstall, library: &'a ModLibrary, manifest_path: PathBuf) -> Self {
         Self {
@@ -163,7 +154,7 @@ impl<'a> Deployer<'a> {
         let plan = plan_deploy(self.library, mods)?;
         let root = &self.game.root;
 
-        if !root.join(DEFAULT_BASE_PAK).is_file() {
+        if !root.join(self.game.game.base_pak).is_file() {
             tracing::warn!(root = %root.display(), "base PAK not found in game directory");
         }
 
@@ -185,7 +176,7 @@ impl<'a> Deployer<'a> {
             }
         }
 
-        let scan = PatchScan::scan_dir(root, DEFAULT_BASE_PAK, &[])
+        let scan = PatchScan::scan_dir(root, self.game.game.base_pak, &[])
             .map_err(|e| DeployError::io(root, e))?;
         if !scan.unreachable.is_empty() {
             tracing::warn!(numbers = ?scan.unreachable, "patch PAKs after a gap are not loaded");
@@ -248,10 +239,10 @@ impl<'a> Deployer<'a> {
         let mut pak_file = None;
 
         if !plan.pak_entries.is_empty() {
-            let name = PathBuf::from(patch_file_name(DEFAULT_BASE_PAK, scan.next_number()));
+            let name = PathBuf::from(patch_file_name(self.game.game.base_pak, scan.next_number()));
             let target = root.join(&name);
             let mut tmp = tempfile::Builder::new()
-                .prefix(".sf6mm-")
+                .prefix(".recapmm-")
                 .tempfile_in(root)
                 .map_err(|e| DeployError::io(root, e))?;
             write_pak(plan, tmp.as_file_mut())?;
@@ -269,7 +260,7 @@ impl<'a> Deployer<'a> {
             let dir = target.parent().unwrap_or(root);
             std::fs::create_dir_all(dir).map_err(|e| DeployError::io(dir, e))?;
             let mut tmp = tempfile::Builder::new()
-                .prefix(".sf6mm-")
+                .prefix(".recapmm-")
                 .tempfile_in(dir)
                 .map_err(|e| DeployError::io(dir, e))?;
             let mut source =
@@ -317,7 +308,7 @@ impl<'a> Deployer<'a> {
     /// Undeploys and checks for leftovers that need Steam's file verification.
     pub fn restore_vanilla(&self) -> Result<VanillaReport, DeployError> {
         let undeploy = self.undeploy()?;
-        let scan = PatchScan::scan_dir(&self.game.root, DEFAULT_BASE_PAK, &[])
+        let scan = PatchScan::scan_dir(&self.game.root, self.game.game.base_pak, &[])
             .map_err(|e| DeployError::io(&self.game.root, e))?;
         let suggest_verify = !undeploy.modified.is_empty() || !scan.unreachable.is_empty();
         Ok(VanillaReport {

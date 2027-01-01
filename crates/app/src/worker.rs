@@ -13,7 +13,8 @@ pub struct FileCheck {
     pub loose_files: usize,
     /// Loose files no game PAK has.
     pub missing: Vec<String>,
-    pub paks_read: usize,
+    /// Whether every game PAK was read; otherwise `missing` proves nothing.
+    pub complete: bool,
     /// Game PAKs that could not be read, with the reason.
     pub unreadable: Vec<(String, String)>,
 }

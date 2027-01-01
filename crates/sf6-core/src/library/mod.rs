@@ -1,6 +1,6 @@
 //! The managed mod library: importing, listing and removing mods.
 //!
-//! Layout under the library root (`$XDG_DATA_HOME/sf6-mod-manager/mods`):
+//! Layout under the library root ([`MODS_DIR`] in the game's data directory):
 //!
 //! ```text
 //! <mod_id>/mod.toml                  metadata (see [`Mod`])
@@ -29,9 +29,11 @@ pub use category::guess_category;
 pub use extract::{ArchiveFormat, MAX_ENTRIES, MAX_EXTRACTED_BYTES};
 pub use modinfo::ModInfo;
 
-use crate::config::APP_DIR_NAME;
+use crate::games::GameDefinition;
 use crate::model::{Category, Mod, ModFile, ModId, ModKind, ModOption, OptionRole};
 
+/// Name of the library directory in a game's data directory.
+pub const MODS_DIR: &str = "mods";
 const MOD_FILE: &str = "mod.toml";
 const OPTIONS_DIR: &str = "options";
 /// Files directory of mods imported before options existed.
@@ -43,8 +45,6 @@ const STAGING_PREFIX: &str = ".import-";
 /// Errors produced while importing or reading mods.
 #[derive(Debug, Error)]
 pub enum ImportError {
-    #[error("could not determine the user's data directory")]
-    NoDataDir,
     #[error("failed to access {path}: {source}")]
     Io {
         path: PathBuf,
@@ -53,7 +53,7 @@ pub enum ImportError {
     },
     #[error("failed to read archive {path}: {message}")]
     Archive { path: PathBuf, message: String },
-    #[error("unsupported file type: {0} (expected .zip, .7z or a folder)")]
+    #[error("unsupported file type: {0} (expected .zip, .7z, .rar or a folder)")]
     UnsupportedSource(PathBuf),
     #[error("archive entry escapes the target folder: {0}")]
     UnsafePath(String),
@@ -83,23 +83,21 @@ impl ImportError {
     }
 }
 
-/// The on-disk mod library.
+/// The on-disk mod library of one game.
 #[derive(Debug, Clone)]
 pub struct ModLibrary {
     root: PathBuf,
+    game: &'static GameDefinition,
 }
 
 impl ModLibrary {
-    /// Opens a library rooted at `root`; the directory is created on demand.
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    /// Default location: `$XDG_DATA_HOME/sf6-mod-manager/mods`.
-    pub fn default_root() -> Result<PathBuf, ImportError> {
-        directories::ProjectDirs::from("", "", APP_DIR_NAME)
-            .map(|dirs| dirs.data_dir().join("mods"))
-            .ok_or(ImportError::NoDataDir)
+    /// Opens the library of `game` rooted at `root`; the directory is created
+    /// on demand.
+    pub fn new(root: impl Into<PathBuf>, game: &'static GameDefinition) -> Self {
+        Self {
+            root: root.into(),
+            game,
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -111,7 +109,7 @@ impl ModLibrary {
         self.root.join(&id.0).join(OPTIONS_DIR).join(option)
     }
 
-    /// Imports a `.zip`, `.7z` or folder as one mod. Fluffy-style variant and
+    /// Imports a `.zip`, `.7z`, `.rar` or folder as one mod. Fluffy-style variant and
     /// addon folders inside it become options of that mod. Returns the
     /// imported mods (currently always one); nothing is kept on error.
     pub fn import(&self, source: &Path) -> Result<Vec<Mod>, ImportError> {
@@ -257,6 +255,7 @@ impl ModLibrary {
         }
 
         let category = guess_category(
+            self.game,
             category_names.iter().map(String::as_str),
             roots
                 .iter()

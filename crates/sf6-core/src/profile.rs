@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::config::APP_DIR_NAME;
 use crate::model::{Mod, ModId};
 
 /// Name of the profile used when none was chosen.
@@ -40,8 +39,6 @@ pub struct Profile {
 /// Errors produced while loading or saving profiles.
 #[derive(Debug, Error)]
 pub enum ProfileError {
-    #[error("could not determine the user's data directory")]
-    NoDataDir,
     #[error("failed to access {path}: {source}")]
     Io {
         path: PathBuf,
@@ -60,12 +57,8 @@ pub enum ProfileError {
     LastProfile,
 }
 
-/// Default directory: `$XDG_DATA_HOME/sf6-mod-manager/profiles`.
-pub fn default_profiles_dir() -> Result<PathBuf, ProfileError> {
-    directories::ProjectDirs::from("", "", APP_DIR_NAME)
-        .map(|dirs| dirs.data_dir().join("profiles"))
-        .ok_or(ProfileError::NoDataDir)
-}
+/// Name of the profiles directory in a game's data directory.
+pub const PROFILES_DIR: &str = "profiles";
 
 /// File name for a profile: a lower-case slug of its name plus `.toml`.
 pub fn profile_file_name(name: &str) -> String {

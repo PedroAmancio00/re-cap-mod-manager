@@ -61,7 +61,7 @@ fn imports_zip_with_variants_as_one_mod() {
     let archive = dir.path().join("ryu_gi_pack.zip");
     zip_dir(&src, &archive);
 
-    let library = ModLibrary::new(dir.path().join("library"));
+    let library = ModLibrary::new(dir.path().join("library"), &crate::games::SF6);
     let mods = library.import(&archive).unwrap();
     assert_eq!(mods.len(), 1);
 
@@ -135,7 +135,7 @@ fn groups_sibling_folders_and_detects_addons() {
         .join("Mai Outfit.3 Retouching-2715-1-3-1754655935.zip");
     zip_dir(&src, &archive);
 
-    let library = ModLibrary::new(dir.path().join("library"));
+    let library = ModLibrary::new(dir.path().join("library"), &crate::games::SF6);
     let mods = library.import(&archive).unwrap();
     assert_eq!(mods.len(), 1);
     let mai = &mods[0];
@@ -166,7 +166,7 @@ fn screenshot_names_ignore_case() {
     touch(&src, "Skip.jpg", b"jpg");
     touch(&src, "natives/stm/product/gui/a.tex.1", b"a");
 
-    let library = ModLibrary::new(dir.path().join("library"));
+    let library = ModLibrary::new(dir.path().join("library"), &crate::games::SF6);
     let m = library.import(&src).unwrap().remove(0);
     assert_eq!(m.screenshot.as_deref(), Some("screenshot.jpg"));
     assert_eq!(
@@ -207,7 +207,7 @@ fn download_suffixes_are_removed_from_names() {
 #[test]
 fn migrates_mods_from_the_old_layout() {
     let dir = tempfile::tempdir().unwrap();
-    let library = ModLibrary::new(dir.path().join("library"));
+    let library = ModLibrary::new(dir.path().join("library"), &crate::games::SF6);
     let mod_dir = library.root().join("old");
     touch(&mod_dir, "files/natives/stm/a.tex.1", b"a");
     touch(
@@ -243,7 +243,7 @@ fn imports_7z_and_folder() {
     let src = dir.path().join("Cammy HUD");
     touch(&src, "reframework/autorun/cammy_hud.lua", b"-- lua");
 
-    let library = ModLibrary::new(dir.path().join("library"));
+    let library = ModLibrary::new(dir.path().join("library"), &crate::games::SF6);
     let from_folder = library.import(&src).unwrap();
     assert_eq!(from_folder.len(), 1);
     assert_eq!(from_folder[0].name, "Cammy HUD");
@@ -265,18 +265,30 @@ fn imports_7z_and_folder() {
 }
 
 #[test]
+fn imports_rar() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = ModLibrary::new(dir.path().join("library"), &crate::games::SF6);
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/rar/rar5-solid-references.rar");
+    let mods = library.import(&archive).unwrap();
+    assert_eq!(mods.len(), 1);
+    assert_eq!(mods[0].name, "Cammy HUD");
+    assert_eq!(mods[0].options[0].files.len(), 4);
+}
+
+#[test]
 fn failed_import_leaves_library_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("empty");
     touch(&src, "readme.txt", b"nothing here");
 
-    let library = ModLibrary::new(dir.path().join("library"));
+    let library = ModLibrary::new(dir.path().join("library"), &crate::games::SF6);
     assert!(matches!(
         library.import(&src),
         Err(ImportError::NoModContent)
     ));
     assert!(matches!(
-        library.import(&dir.path().join("mod.rar")),
+        library.import(&dir.path().join("mod.tar")),
         Err(ImportError::UnsupportedSource(_))
     ));
     assert_eq!(fs::read_dir(library.root()).unwrap().count(), 0);
@@ -288,7 +300,7 @@ fn removes_mods_and_rejects_bad_ids() {
     let src = dir.path().join("Stage Mod");
     touch(&src, "natives/stm/stage/s.tex.1", b"s");
 
-    let library = ModLibrary::new(dir.path().join("library"));
+    let library = ModLibrary::new(dir.path().join("library"), &crate::games::SF6);
     let id = library.import(&src).unwrap().remove(0).id;
     assert_eq!(library.get(&id).unwrap().category, Category::Stage);
 

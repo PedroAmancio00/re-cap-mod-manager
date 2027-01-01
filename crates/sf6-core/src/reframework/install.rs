@@ -17,14 +17,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::REFRAMEWORK_DLL;
-use crate::config::APP_DIR_NAME;
-use crate::GameInstall;
+use crate::{GameDefinition, GameInstall};
 
 /// GitHub REST API root.
 pub const GITHUB_API: &str = "https://api.github.com";
-/// Release archives that contain an SF6 build, in order of preference:
-/// older releases ship one zip per game, newer ones one zip for all games.
-pub const ASSET_NAMES: &[&str] = &["SF6.zip", "REFramework.zip"];
 /// Largest archive we accept.
 pub const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest `dinput8.dll` we accept from an archive.
@@ -67,14 +63,16 @@ impl Channel {
 /// Errors produced while fetching or installing REFramework.
 #[derive(Debug, Error)]
 pub enum InstallError {
-    #[error("could not determine the user's data directory")]
-    NoDataDir,
     #[error("network request to {url} failed: {message}")]
     Network { url: String, message: String },
     #[error("unexpected answer from GitHub: {0}")]
     BadRelease(String),
-    #[error("release {tag} has no Street Fighter 6 archive (looked for {expected})")]
-    NoAsset { tag: String, expected: String },
+    #[error("release {tag} has no {game} archive (looked for {expected})")]
+    NoAsset {
+        game: &'static str,
+        tag: String,
+        expected: String,
+    },
     #[error("download is larger than {MAX_DOWNLOAD_BYTES} bytes")]
     TooLarge,
     #[error("download is corrupt: expected SHA-256 {expected}, got {actual}")]
@@ -137,11 +135,16 @@ struct ApiAsset {
     digest: Option<String>,
 }
 
-/// Picks the SF6 archive from a GitHub "latest release" JSON document.
-pub fn parse_release(channel: Channel, json: &[u8]) -> Result<ReleaseInfo, InstallError> {
+/// Picks the archive for `game` from a GitHub "latest release" JSON document.
+pub fn parse_release(
+    game: &GameDefinition,
+    channel: Channel,
+    json: &[u8],
+) -> Result<ReleaseInfo, InstallError> {
     let release: ApiRelease =
         serde_json::from_slice(json).map_err(|e| InstallError::BadRelease(e.to_string()))?;
-    let asset = ASSET_NAMES
+    let asset = game
+        .reframework_assets
         .iter()
         .find_map(|wanted| {
             release
@@ -150,8 +153,9 @@ pub fn parse_release(channel: Channel, json: &[u8]) -> Result<ReleaseInfo, Insta
                 .find(|a| a.name.eq_ignore_ascii_case(wanted))
         })
         .ok_or_else(|| InstallError::NoAsset {
+            game: game.name,
             tag: release.tag_name.clone(),
-            expected: ASSET_NAMES.join(" or "),
+            expected: game.reframework_assets.join(" or "),
         })?;
     let sha256 = match asset.digest.as_deref() {
         None => None,
@@ -192,6 +196,7 @@ pub fn http_agent() -> ureq::Agent {
 pub fn fetch_latest(
     agent: &ureq::Agent,
     api_base: &str,
+    game: &GameDefinition,
     channel: Channel,
 ) -> Result<ReleaseInfo, InstallError> {
     let url = format!("{api_base}/repos/{}/releases/latest", channel.repository());
@@ -209,7 +214,7 @@ pub fn fetch_latest(
         .reader()
         .read_to_end(&mut body)
         .map_err(|e| InstallError::network(&url, e))?;
-    parse_release(channel, &body)
+    parse_release(game, channel, &body)
 }
 
 /// Downloads the release archive, checking its size and published SHA-256.
@@ -354,13 +359,6 @@ impl Installer {
             game_root: game.root.clone(),
             state_dir: state_dir.into(),
         }
-    }
-
-    /// Default state directory: `$XDG_DATA_HOME/sf6-mod-manager`.
-    pub fn default_state_dir() -> Result<PathBuf, InstallError> {
-        directories::ProjectDirs::from("", "", APP_DIR_NAME)
-            .map(|dirs| dirs.data_dir().to_path_buf())
-            .ok_or(InstallError::NoDataDir)
     }
 
     fn record_path(&self) -> PathBuf {

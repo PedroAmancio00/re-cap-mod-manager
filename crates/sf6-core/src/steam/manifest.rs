@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(
             manifest,
             AppManifest {
-                app_id: crate::SF6_APP_ID,
+                app_id: crate::games::SF6.steam_app_id,
                 name: Some("Street Fighter 6".into()),
                 install_dir: "Street Fighter 6".into(),
                 build_id: Some("12345678".into()),
