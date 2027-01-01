@@ -134,6 +134,26 @@ Mod PAKs do not use it. The v1 reader reports such entries as unsupported.
 
 Implemented in `ree_pak::patch` (`PatchScan`, `patch_file_name`).
 
+### Resident Evil 4 (2023)
+
+Read from a real install, Steam build 22377325, on 2026-12-27:
+
+| PAK | Version | Flags | Entries |
+|---|---|---|---|
+| `re_chunk_000.pak` | 4.0 | `0x08` (encrypted table) | 142124 |
+| `re_chunk_000.pak.patch_001.pak` to `patch_006.pak` | 4.0 | `0x08` | 701 to 19296 |
+| `dlc/re_dlc_stm_<app id>.pak` | 4.0 | none | 23 and 25 |
+
+- The naming rule is the same as SF6's: `re4.exe` contains the format string
+  `%ls.patch_%03d.pak`. With six official patches, a deploy writes `patch_007`.
+- Asset paths also start at `natives/stm/`, and the path hash is the same: 47 of the 48
+  entries of the DLC PAKs match paths from the RE4 file list in [S2].
+- The app cannot check a mod's files against the game, because the official entry tables
+  are encrypted. It says so instead of reporting files as missing.
+- _Verify locally:_ that this build loads our unencrypted patch PAK without REFramework.
+  REFramework has code that restores loading of unencrypted PAKs in some newer RE Engine
+  games; whether RE4 needs it is not known.
+
 ## Loose-file mods (`natives/...` folders)
 
 SF6 does not read loose files on its own. Fluffy-style loose-file mods can therefore be

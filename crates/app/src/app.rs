@@ -6,14 +6,17 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use eframe::egui;
 use sf6_core::deploy::{
-    default_manifest_path, plan_deploy, ConflictTarget, Deployer, GameUpdate, VanillaReport,
+    plan_deploy, ConflictTarget, Deployer, GameUpdate, VanillaReport, MANIFEST_FILE,
 };
-use sf6_core::profile::{default_profiles_dir, DEFAULT_PROFILE};
+use sf6_core::games::data_root;
+use sf6_core::library::MODS_DIR;
+use sf6_core::profile::{DEFAULT_PROFILE, PROFILES_DIR};
 use sf6_core::reframework::install::{self as ref_install, Channel, InstallRecord, Installer};
 use sf6_core::reframework::{reframework_status, steam_roots_for, ReframeworkStatus};
 use sf6_core::running::{RunningCheck, RunningGame};
 use sf6_core::{
-    Category, Config, GameInstall, Mod, ModId, ModLibrary, Profile, ProfileStore, Theme,
+    Category, Config, GameDefinition, GameId, GameInstall, Mod, ModId, ModLibrary, Profile,
+    ProfileStore, Theme,
 };
 
 use crate::worker::{FileCheck, Outcome, PickTarget, Task};
@@ -63,7 +66,7 @@ impl SettingsDraft {
                 .unwrap_or_default()
         };
         Self {
-            game_path: show(&config.game_path),
+            game_path: show(&config.game(config.active_game).game_path),
             steam_root: show(&config.steam_root),
             theme: config.theme,
         }
@@ -73,6 +76,10 @@ impl SettingsDraft {
 pub struct ModManagerApp {
     pub config: Config,
     pub config_path: PathBuf,
+    /// The game being managed; `game` is where it is installed.
+    pub definition: &'static GameDefinition,
+    /// The app's data directory; each game has its own part of it.
+    data_root: PathBuf,
     pub game: Result<GameInstall, String>,
     pub library: ModLibrary,
     pub manifest_path: PathBuf,
@@ -96,7 +103,7 @@ pub struct ModManagerApp {
     /// The last "check files against the game" result: mod and its files
     /// that no game PAK has.
     pub file_check: Option<(ModId, Vec<String>)>,
-    /// Set while Street Fighter 6 is running; game files are then left alone.
+    /// Set while the managed game is running; game files are then left alone.
     pub game_running: Option<RunningGame>,
     running_check: Option<RunningCheck>,
     last_running_check: Option<std::time::Instant>,
@@ -112,23 +119,29 @@ pub struct ModManagerApp {
 impl ModManagerApp {
     pub fn new(ctx: &egui::Context) -> anyhow::Result<Self> {
         let config_path = Config::default_path().context("locating config")?;
+        let data_root = data_root().context("could not determine the user's data directory")?;
+        Ok(Self::with_paths(ctx, config_path, data_root))
+    }
+
+    fn with_paths(ctx: &egui::Context, config_path: PathBuf, data_root: PathBuf) -> Self {
         let config = Config::load(&config_path).unwrap_or_else(|err| {
             tracing::warn!(%err, "using default config");
             Config::default()
         });
-        let library = ModLibrary::new(ModLibrary::default_root().context("locating mod library")?);
-        let manifest_path = default_manifest_path().context("locating deploy manifest")?;
-        let profiles = ProfileStore::new(default_profiles_dir().context("locating profiles")?);
+        let definition = config.active_game.definition();
+        let data_dir = definition.data_dir_in(&data_root);
 
         let mut app = Self {
             settings: SettingsDraft::from_config(&config),
             config,
             config_path,
+            definition,
             game: Err("not detected yet".into()),
-            library,
-            manifest_path,
+            library: ModLibrary::new(data_dir.join(MODS_DIR), definition),
+            manifest_path: data_dir.join(MANIFEST_FILE),
             profile: Profile::new(DEFAULT_PROFILE),
-            profiles,
+            profiles: ProfileStore::new(data_dir.join(PROFILES_DIR)),
+            data_root,
             profile_names: Vec::new(),
             profile_dialog: None,
             mods: Vec::new(),
@@ -144,7 +157,7 @@ impl ModManagerApp {
             reframework: None,
             file_check: None,
             game_running: None,
-            running_check: directories::BaseDirs::new().map(|d| RunningCheck::system(d.home_dir())),
+            running_check: running_check(definition),
             last_running_check: None,
             reframework_record: None,
             reframework_channel: Channel::default(),
@@ -156,7 +169,51 @@ impl ModManagerApp {
         app.load_active_profile();
         app.detect_game();
         app.reload_mods();
-        Ok(app)
+        app
+    }
+
+    /// Switches to managing another game. Only this app's view changes;
+    /// nothing in either game's folder is touched.
+    pub fn switch_game(&mut self, id: GameId) {
+        if id == self.definition.id || self.busy() {
+            return;
+        }
+        let definition = id.definition();
+        self.save_profile();
+
+        self.config.active_game = id;
+        self.save_config();
+        self.settings = SettingsDraft::from_config(&self.config);
+
+        let data_dir = definition.data_dir_in(&self.data_root);
+        self.definition = definition;
+        self.library = ModLibrary::new(data_dir.join(MODS_DIR), definition);
+        self.manifest_path = data_dir.join(MANIFEST_FILE);
+        self.profiles = ProfileStore::new(data_dir.join(PROFILES_DIR));
+        self.profile = Profile::new(DEFAULT_PROFILE);
+        self.profile_dialog = None;
+        self.mods.clear();
+        self.filter = CategoryFilter::All;
+        self.search.clear();
+        self.selected = None;
+        self.confirm_remove = None;
+        self.file_check = None;
+        self.reframework_channel = Channel::default();
+        // Check at the next frame whether the new game is running.
+        self.game_running = None;
+        self.running_check = running_check(definition);
+        self.last_running_check = None;
+
+        self.info(format!("Now managing {}", definition.name));
+        self.load_active_profile();
+        self.detect_game();
+        self.reload_mods();
+    }
+
+    fn save_config(&mut self) {
+        if let Err(err) = self.config.save(&self.config_path) {
+            self.error(format!("Could not save settings: {err}"));
+        }
     }
 
     // ---- logging -------------------------------------------------------
@@ -194,7 +251,8 @@ impl ModManagerApp {
     }
 
     pub fn detect_game(&mut self) {
-        self.game = sf6_core::detect_game_for_current_user(&self.config).map_err(|e| e.to_string());
+        self.game = sf6_core::detect_game_for_current_user(self.definition, &self.config)
+            .map_err(|e| e.to_string());
         match &self.game {
             Ok(game) => {
                 let text = format!("Game found at {}", game.root.display());
@@ -271,8 +329,10 @@ impl ModManagerApp {
 
     fn reframework_installer(&self) -> Option<Installer> {
         let game = self.game.as_ref().ok()?;
-        let state_dir = Installer::default_state_dir().ok()?;
-        Some(Installer::new(game, state_dir))
+        Some(Installer::new(
+            game,
+            self.definition.data_dir_in(&self.data_root),
+        ))
     }
 
     /// Downloads the latest REFramework of the chosen channel from GitHub and
@@ -284,6 +344,7 @@ impl ModManagerApp {
         let Some(installer) = self.reframework_installer() else {
             return;
         };
+        let definition = self.definition;
         let channel = self.reframework_channel;
         self.info(format!(
             "Downloading the latest {} REFramework from github.com/{}...",
@@ -296,8 +357,12 @@ impl ModManagerApp {
             move |progress| {
                 let result = (|| {
                     let agent = ref_install::http_agent();
-                    let release =
-                        ref_install::fetch_latest(&agent, ref_install::GITHUB_API, channel)?;
+                    let release = ref_install::fetch_latest(
+                        &agent,
+                        ref_install::GITHUB_API,
+                        definition,
+                        channel,
+                    )?;
                     let archive = ref_install::download(&agent, &release, &mut |done, total| {
                         progress.set(done, total)
                     })?;
@@ -441,8 +506,8 @@ impl ModManagerApp {
         self.refresh_profile_names();
         let wanted = self
             .config
+            .game(self.definition.id)
             .active_profile
-            .clone()
             .filter(|name| self.profile_names.contains(name))
             .or_else(|| self.profile_names.first().cloned())
             .unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
@@ -453,10 +518,8 @@ impl ModManagerApp {
     }
 
     fn remember_active_profile(&mut self) {
-        self.config.active_profile = Some(self.profile.name.clone());
-        if let Err(err) = self.config.save(&self.config_path) {
-            self.error(format!("Could not save settings: {err}"));
-        }
+        self.config.game_mut(self.definition.id).active_profile = Some(self.profile.name.clone());
+        self.save_config();
     }
 
     /// Switches profile; if mods are deployed, redeploys with the new set.
@@ -609,9 +672,12 @@ impl ModManagerApp {
             let now = self.running_check.as_ref().and_then(RunningCheck::detect);
             if now.is_some() != self.game_running.is_some() {
                 if now.is_some() {
-                    self.warn("Street Fighter 6 is running: deploy, restore and REFramework changes are paused");
+                    self.warn(format!(
+                        "{} is running: deploy, restore and REFramework changes are paused",
+                        self.definition.name
+                    ));
                 } else {
-                    self.info("Street Fighter 6 closed");
+                    self.info(format!("{} closed", self.definition.name));
                 }
             }
             self.game_running = now;
@@ -623,7 +689,8 @@ impl ModManagerApp {
     fn refuse_while_running(&mut self, action: &str) -> bool {
         if self.game_running.is_some() {
             self.warn(format!(
-                "Close Street Fighter 6 first: cannot {action} while it is running"
+                "Close {} first: cannot {action} while it is running",
+                self.definition.name
             ));
             return true;
         }
@@ -701,7 +768,7 @@ impl ModManagerApp {
                         .filter(|f| f.0.starts_with("natives/"))
                         .count(),
                     missing: index.missing_files(&m),
-                    paks_read: index.read.len(),
+                    complete: index.is_complete(),
                     unreadable: index.unreadable.clone(),
                 };
                 Outcome::FilesChecked(m.id.clone(), check)
@@ -837,7 +904,7 @@ impl ModManagerApp {
             let s = s.trim();
             (!s.is_empty()).then(|| PathBuf::from(s))
         };
-        self.config.game_path = parse(&self.settings.game_path);
+        self.config.game_mut(self.definition.id).game_path = parse(&self.settings.game_path);
         self.config.steam_root = parse(&self.settings.steam_root);
         self.config.theme = self.settings.theme;
         match self.config.save(&self.config_path) {
@@ -925,9 +992,15 @@ impl ModManagerApp {
                 for (name, err) in &check.unreadable {
                     self.warn(format!("Could not read {name}: {err}"));
                 }
-                if check.paks_read == 0 {
-                    self.warn("No game PAK could be read, so the files were not checked");
-                } else if check.missing.is_empty() {
+                if !check.complete {
+                    // A file could be in a PAK that was not read, so nothing
+                    // can be called missing.
+                    self.warn("Not every game PAK could be read, so the files were not checked");
+                    self.file_check = None;
+                    self.refresh_deploy_state();
+                    return;
+                }
+                if check.missing.is_empty() {
                     self.info(format!(
                         "All {} loose file(s) of {} exist in the game",
                         check.loose_files,
@@ -978,11 +1051,106 @@ impl ModManagerApp {
     }
 }
 
+fn running_check(game: &'static GameDefinition) -> Option<RunningCheck> {
+    directories::BaseDirs::new().map(|dirs| RunningCheck::system(game, dirs.home_dir()))
+}
+
 impl eframe::App for ModManagerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_task();
         let ctx = ui.ctx().clone();
         self.poll_game_running(&ctx);
         self.draw(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+
+    /// A Steam root with both games installed.
+    fn fake_steam(root: &Path) {
+        let steamapps = root.join("steamapps");
+        for id in GameId::ALL {
+            let game = id.definition();
+            let dir = steamapps.join("common").join(game.name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(game.executable), b"").unwrap();
+            fs::write(
+                steamapps.join(format!("appmanifest_{}.acf", game.steam_app_id)),
+                format!(
+                    r#""AppState" {{ "appid" "{}" "installdir" "{}" "buildid" "1" }}"#,
+                    game.steam_app_id, game.name
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(
+            steamapps.join("libraryfolders.vdf"),
+            format!(
+                r#""libraryfolders" {{ "0" {{ "path" "{}" "apps" {{ }} }} }}"#,
+                root.display()
+            ),
+        )
+        .unwrap();
+    }
+
+    fn open(dir: &Path) -> ModManagerApp {
+        ModManagerApp::with_paths(
+            &egui::Context::default(),
+            dir.join("config.toml"),
+            dir.join("data"),
+        )
+    }
+
+    fn import(app: &mut ModManagerApp, dir: &Path, name: &str) {
+        let source = dir.join("src").join(name);
+        fs::create_dir_all(source.join("natives/stm")).unwrap();
+        fs::write(source.join("natives/stm/a.tex.1"), name).unwrap();
+        app.library.import(&source).unwrap();
+        app.reload_mods();
+    }
+
+    fn mod_names(app: &ModManagerApp) -> Vec<&str> {
+        app.mods.iter().map(|m| m.name.as_str()).collect()
+    }
+
+    #[test]
+    fn switching_games_keeps_their_mods_and_settings_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_steam(&dir.path().join("steam"));
+        let mut config = Config {
+            steam_root: Some(dir.path().join("steam")),
+            ..Config::default()
+        };
+        config.game_mut(GameId::Sf6).active_profile = Some("Default".into());
+        config.save(&dir.path().join("config.toml")).unwrap();
+
+        let mut app = open(dir.path());
+        assert_eq!(app.game.as_ref().unwrap().game.id, GameId::Sf6);
+        import(&mut app, dir.path(), "Ryu Gi");
+        let ryu = app.mods[0].id.clone();
+        app.set_enabled(&ryu, true);
+        app.selected = Some(ryu.clone());
+
+        app.switch_game(GameId::Re4);
+        assert_eq!(app.game.as_ref().unwrap().game.id, GameId::Re4);
+        assert!(app.mods.is_empty());
+        assert_eq!(app.selected, None);
+        assert!(app.profile.entries.is_empty());
+        import(&mut app, dir.path(), "Ada Dress");
+        assert_eq!(mod_names(&app), ["Ada Dress"]);
+        assert!(dir.path().join("data/games/re4/mods/ada-dress").is_dir());
+
+        // The choice is remembered, and SF6 is as it was left.
+        let mut app = open(dir.path());
+        assert_eq!(app.definition.id, GameId::Re4);
+        assert_eq!(mod_names(&app), ["Ada Dress"]);
+        app.switch_game(GameId::Sf6);
+        assert_eq!(mod_names(&app), ["Ryu Gi"]);
+        assert!(app.profile.is_enabled(&ryu));
+        assert!(dir.path().join("data/mods/ryu-gi").is_dir());
     }
 }

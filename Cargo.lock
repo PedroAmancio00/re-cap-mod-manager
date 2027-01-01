@@ -3387,6 +3387,7 @@ dependencies = [
  "image",
  "rfd",
  "sf6-core",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]
