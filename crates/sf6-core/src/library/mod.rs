@@ -53,7 +53,7 @@ pub enum ImportError {
     },
     #[error("failed to read archive {path}: {message}")]
     Archive { path: PathBuf, message: String },
-    #[error("unsupported file type: {0} (expected .zip, .7z or a folder)")]
+    #[error("unsupported file type: {0} (expected .zip, .7z, .rar or a folder)")]
     UnsupportedSource(PathBuf),
     #[error("archive entry escapes the target folder: {0}")]
     UnsafePath(String),
@@ -111,7 +111,7 @@ impl ModLibrary {
         self.root.join(&id.0).join(OPTIONS_DIR).join(option)
     }
 
-    /// Imports a `.zip`, `.7z` or folder as one mod. Fluffy-style variant and
+    /// Imports a `.zip`, `.7z`, `.rar` or folder as one mod. Fluffy-style variant and
     /// addon folders inside it become options of that mod. Returns the
     /// imported mods (currently always one); nothing is kept on error.
     pub fn import(&self, source: &Path) -> Result<Vec<Mod>, ImportError> {

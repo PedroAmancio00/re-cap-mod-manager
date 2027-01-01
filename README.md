@@ -8,7 +8,7 @@ Fluffy Mod Manager. Written in Rust with [egui](https://github.com/emilk/egui).
 ## Goals (v1)
 
 - Detect the SF6 Steam install automatically (multiple libraries, Flatpak Steam).
-- Import mods from `.zip`, `.7z` or folders into a managed library.
+- Import mods from `.zip`, `.7z`, `.rar` or folders into a managed library.
 - Enable, disable and reorder mods; group them by character or category.
 - Deploy by generating a patch PAK. The original game PAKs are never modified.
 - Profiles, and a one-click **Restore vanilla**.
@@ -46,7 +46,7 @@ AppImage and Flatpak builds are described in [docs/packaging.md](docs/packaging.
 ## Using it
 
 1. Start `re-cap-mod-manager`. The game is detected automatically, or you can set its folder in **Settings**.
-2. Add mods with **Import archive…** (`.zip`/`.7z`) or **Import folder…**. One archive is one mod. Fluffy-style variant and addon folders inside it become options of that mod, chosen with the checkboxes under it. Variants that replace the same files are alternatives; addons (folders named "addon" or "optional") load after the variants and start off.
+2. Add mods with **Import archive…** (`.zip`/`.7z`/`.rar`) or **Import folder…**. One archive is one mod. Fluffy-style variant and addon folders inside it become options of that mod, chosen with the checkboxes under it. Variants that replace the same files are alternatives; addons (folders named "addon" or "optional") load after the variants and start off.
 3. Tick the mods you want. Drag **☰** to change load order; mods lower in the list win conflicts, which are marked with ⚠.
 4. Press **Deploy**. Press **Restore vanilla** to remove everything the manager created.
 5. Script and plugin mods need REFramework. The **REFramework** panel checks the install and Steam's launch options, and shows the line to paste. Its **Download and install** button fetches the latest official build from GitHub, verifies it and installs `dinput8.dll`. It can update or uninstall it later, and **Restore vanilla** removes it too.

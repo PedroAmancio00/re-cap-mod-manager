@@ -265,6 +265,18 @@ fn imports_7z_and_folder() {
 }
 
 #[test]
+fn imports_rar() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = ModLibrary::new(dir.path().join("library"));
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/rar/rar5-solid-references.rar");
+    let mods = library.import(&archive).unwrap();
+    assert_eq!(mods.len(), 1);
+    assert_eq!(mods[0].name, "Cammy HUD");
+    assert_eq!(mods[0].options[0].files.len(), 4);
+}
+
+#[test]
 fn failed_import_leaves_library_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("empty");
@@ -276,7 +288,7 @@ fn failed_import_leaves_library_untouched() {
         Err(ImportError::NoModContent)
     ));
     assert!(matches!(
-        library.import(&dir.path().join("mod.rar")),
+        library.import(&dir.path().join("mod.tar")),
         Err(ImportError::UnsupportedSource(_))
     ));
     assert_eq!(fs::read_dir(library.root()).unwrap().count(), 0);

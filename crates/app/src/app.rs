@@ -796,7 +796,7 @@ impl ModManagerApp {
             } else {
                 rfd::FileDialog::new()
                     .set_title("Import mod archives")
-                    .add_filter("Mod archives", &["zip", "7z"])
+                    .add_filter("Mod archives", &["zip", "7z", "rar"])
                     .pick_files()
                     .unwrap_or_default()
             };
