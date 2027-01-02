@@ -4,16 +4,52 @@ A native Linux mod manager for **Street Fighter 6** and **Resident Evil 4** (the
 remake) on Steam + Proton, inspired by
 Fluffy Mod Manager. Written in Rust with [egui](https://github.com/emilk/egui).
 
-> **Status:** early development. Nothing is usable yet.
+> **Status:** early development, not released yet. Version 0.1.0 runs from source.
 
-## Goals (v1)
+## Features
 
-- Detect the Steam install of each game automatically (multiple libraries, Flatpak Steam).
-- Import mods from `.zip`, `.7z`, `.rar` or folders into a managed library.
-- Enable, disable and reorder mods; group them by character or category.
-- Deploy by generating a patch PAK. The original game PAKs are never modified.
+- Detects the Steam install of each game (multiple libraries, Flatpak Steam), with a manual override.
+- Imports mods from `.zip`, `.7z`, `.rar` or folders into a managed library.
+- Enables, disables and reorders mods, groups them by character or category, and reports conflicts.
+- Deploys by generating a patch PAK. The original game PAKs are never modified.
 - Profiles, and a one-click **Restore vanilla**.
-- Detect REFramework and check the Proton DLL override.
+- Installs and checks REFramework, including the Proton DLL override.
+- Blocks changes to the game folder while the game is running.
+
+## Project status
+
+Last updated 2027-01-02.
+
+**Done:** milestones M0 to M8 of the original plan (game detection, PAK reader and writer,
+library, deploy, GUI, profiles, AppImage and Flatpak packaging), plus mod options, the
+REFramework download button, checking mod files against the game, per-file exclusion,
+Resident Evil 4 support and `.rar` import.
+
+**Waiting on tests on a real install** (see [docs/manual-testing.md](docs/manual-testing.md)):
+
+- SF6: "Faster Startup 1.3" freezes the game after the Capcom logo, while the game works
+  without it. Next step: run **Check against game** on it, then leave out its `.gui` files,
+  and then its `.mov` files, to find the cause.
+- RE4: confirm that the game loads our patch PAK (`patch_007`), first without REFramework.
+- Import a real `.rar` mod through the GUI.
+- Build and try the AppImage and the Flatpak. No release has been published.
+
+**CI:** the `CI` workflow is disabled on GitHub, so run the checks below locally before
+pushing. Re-enable it with `gh workflow enable CI`. The release workflow is still active.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Layering, supported games, data locations, deploy and safety rules |
+| [docs/pak-format.md](docs/pak-format.md) | PAK format notes, sources and findings from real installs |
+| [docs/manual-testing.md](docs/manual-testing.md) | Checklist for testing on a real install |
+| [docs/packaging.md](docs/packaging.md) | AppImage and Flatpak builds and permissions |
+
+Code, comments, docs and commit messages are in English, and commits follow
+[Conventional Commits](https://www.conventionalcommits.org/).
+
+## Supported games
 
 Each supported game is a `GameDefinition` in `crates/sf6-core/src/games.rs`; the PAK crate
 is kept game-agnostic.
@@ -35,7 +71,7 @@ cargo build --release
 ./target/release/re-cap-mod-manager
 ```
 
-Checks run in CI:
+Checks (the same ones CI runs):
 
 ```sh
 cargo fmt --all -- --check
