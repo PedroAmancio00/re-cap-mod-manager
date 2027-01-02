@@ -3,9 +3,12 @@
 Notes on the PAK archive format used by RE Engine games, including Street Fighter 6,
 as far as this project needs it. All values are little-endian.
 
-Status: **research only** (milestone M2). Nothing here has yet been checked against the
-current SF6 build; items marked _verify locally_ must be confirmed on a real install
-before deploy (M5) is enabled.
+Status: implemented in `ree-pak`. The format comes from public sources; findings from real
+installs are noted where they exist. Items marked _verify locally_ are still unconfirmed.
+
+On a real SF6 install (reported on 2026-12-21), `re_chunk_000.pak` was v4.0 with an
+unencrypted table (flags `0`), there were no official patch PAKs, and the game started
+with our `patch_001` deployed.
 
 ## Sources
 
